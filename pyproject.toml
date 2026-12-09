@@ -1,0 +1,8 @@
+[project]
+name = "covapsy"
+version = "0.1.0"
+description = "Voiture autonome CoVAPSy : lidar, SLAM 2D, trajectoire optimale et simulateur Webots (PSC)"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

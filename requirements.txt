@@ -1,0 +1,8 @@
+# Dépendances Python du projet (Python >= 3.10)
+numpy>=1.24
+scipy>=1.10        # trajectoire/ (optimisation, splines, distance aux murs)
+matplotlib>=3.7    # affichages lidar/ et trajectoire/
+pygame>=2.5        # sandbox/path_planning (éditeur de piste)
+pyzmq>=25          # simulateur/controllers/psc_bridge et psc_telemetry
+pyqtgraph>=0.13    # simulateur/controllers/psc_telemetry (dashboard)
+PyQt6>=6.5         # backend Qt de pyqtgraph
