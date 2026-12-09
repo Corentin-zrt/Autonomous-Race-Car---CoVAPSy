@@ -1,0 +1,7 @@
+# Fins de ligne normalisées (LF dans le dépôt, natives à l'extraction)
+* text=auto
+*.png binary
+*.jpg binary
+*.pdf binary
+*.stl binary
+*.obj binary

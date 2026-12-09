@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Éditeurs / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+.~lock.*#
+
+# Webots : binaires compilés et fichiers générés
+simulateur/controllers/*/build/
+simulateur/controllers/my_controller_c/my_controller_c
+*.exe
+*.dll
+*.o
+*.d
+
+# Sorties générées à l'exécution (cartes SLAM, trajectoires, enregistrements)
+simulateur/controllers/controller_jaune/carte_slam.*
+simulateur/controllers/controller_jaune/trajectoire_course.csv
+simulateur/controllers/controller_jaune/apercu_trajectoire.png
+runs/
+scans*.csv
