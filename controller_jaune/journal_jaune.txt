@@ -1,0 +1,46 @@
+    0.03  [pilote] carte et trajectoire rechargées (touche C pour refaire la cartographie)
+    0.03  [pilote] phase : COURSE
+    0.13  [pilote] convention lidar verifiee (k=0 devant, sens horaire)
+    1.92  [pilote] t=   1.9 s  COURSE       x=-0.20 y=-0.00 cap=+0°  v=0.00 m/s  score=0.93  ftg(angle,v)=-18.1,4.32  front=2.24
+    2.94  [pilote] t=   2.9 s  COURSE       x=+0.66 y=-0.21 cap=-17°  v=1.12 m/s  score=0.77  ftg(angle,v)=+5.0,2.99  front=3.33
+    3.97  [pilote] t=   4.0 s  COURSE       x=+1.75 y=-0.49 cap=-13°  v=1.12 m/s  score=0.69  ftg(angle,v)=+3.6,2.21  front=3.12
+    4.99  [pilote] t=   5.0 s  COURSE       x=+2.90 y=-0.65 cap=-5°  v=1.12 m/s  score=0.56  ftg(angle,v)=+4.1,1.35  front=1.83
+    6.02  [pilote] t=   6.0 s  COURSE       x=+3.97 y=-0.62 cap=+12°  v=0.96 m/s  score=0.54  ftg(angle,v)=+14.0,1.29  front=1.00
+    7.04  [pilote] t=   7.0 s  COURSE       x=+4.96 y=-0.08 cap=+48°  v=1.12 m/s  score=0.31  ftg(angle,v)=+7.9,1.70  front=1.90
+    8.06  [pilote] t=   8.1 s  COURSE       x=+5.48 y=+0.87 cap=+66°  v=1.12 m/s  score=0.23  ftg(angle,v)=+6.6,1.17  front=1.64
+    8.45  [pilote] localisation perdue -> Follow The Gap
+    8.45  [pilote] phase : SECOURS
+    9.09  [pilote] t=   9.1 s  SECOURS      x=+5.66 y=+1.91 cap=+80°  v=1.12 m/s  score=0.19  ftg(angle,v)=+10.4,1.63  front=2.21
+   10.11  [pilote] t=  10.1 s  SECOURS      x=+5.73 y=+2.89 cap=+79°  v=0.78 m/s  score=0.20  ftg(angle,v)=-16.2,0.72  front=1.03
+   11.14  [pilote] t=  11.1 s  SECOURS      x=+6.16 y=+3.56 cap=+45°  v=1.12 m/s  score=0.21  ftg(angle,v)=-9.0,1.59  front=2.14
+   12.16  [pilote] t=  12.2 s  SECOURS      x=+6.89 y=+4.28 cap=+62°  v=0.75 m/s  score=0.08  ftg(angle,v)=+28.5,0.77  front=1.07
+   13.18  [pilote] t=  13.2 s  SECOURS      x=+6.99 y=+4.82 cap=+98°  v=0.49 m/s  score=0.06  ftg(angle,v)=+45.9,0.50  front=0.52
+   14.21  [pilote] t=  14.2 s  SECOURS      x=+6.78 y=+5.27 cap=+133°  v=0.49 m/s  score=0.19  ftg(angle,v)=+40.9,0.50  front=0.51
+   15.23  [pilote] t=  15.2 s  SECOURS      x=+6.00 y=+5.62 cap=+172°  v=1.12 m/s  score=0.16  ftg(angle,v)=+4.1,1.92  front=2.62
+   15.74  [pilote] localisation retrouvée
+   15.74  [pilote] phase : COURSE
+   16.26  [pilote] t=  16.3 s  COURSE       x=+4.84 y=+5.83 cap=+171°  v=1.12 m/s  score=0.25  ftg(angle,v)=+4.4,1.25  front=1.65
+   17.28  [pilote] t=  17.3 s  COURSE       x=+3.89 y=+6.00 cap=-178°  v=0.73 m/s  score=0.25  ftg(angle,v)=+18.7,0.73  front=0.93
+   18.30  [pilote] t=  18.3 s  COURSE       x=+3.02 y=+5.71 cap=-138°  v=0.87 m/s  score=0.27  ftg(angle,v)=+12.8,0.92  front=1.22
+   19.33  [pilote] t=  19.3 s  COURSE       x=+2.33 y=+4.83 cap=-122°  v=1.12 m/s  score=0.26  ftg(angle,v)=-0.6,1.83  front=2.45
+   20.22  [pilote] localisation perdue -> Follow The Gap
+   20.22  [pilote] phase : SECOURS
+   20.35  [pilote] t=  20.4 s  SECOURS      x=+1.68 y=+3.97 cap=-138°  v=0.76 m/s  score=0.18  ftg(angle,v)=-19.7,0.78  front=1.09
+   21.38  [pilote] t=  21.4 s  SECOURS      x=+1.18 y=+3.72 cap=-173°  v=0.49 m/s  score=0.19  ftg(angle,v)=-44.2,0.50  front=0.52
+   22.40  [pilote] t=  22.4 s  SECOURS      x=+0.78 y=+3.80 cap=+150°  v=0.49 m/s  score=0.13  ftg(angle,v)=-41.9,0.50  front=0.31
+   23.42  [pilote] t=  23.4 s  SECOURS      x=+0.38 y=+4.32 cap=+111°  v=1.12 m/s  score=0.11  ftg(angle,v)=-8.8,1.81  front=2.52
+   23.81  [pilote] localisation retrouvée
+   23.81  [pilote] phase : COURSE
+   24.45  [pilote] localisation perdue -> Follow The Gap
+   24.45  [pilote] phase : SECOURS
+   24.45  [pilote] t=  24.4 s  SECOURS      x=+0.03 y=+5.40 cap=+100°  v=1.08 m/s  score=0.13  ftg(angle,v)=-15.8,1.08  front=1.45
+   25.47  [pilote] t=  25.5 s  SECOURS      x=+0.09 y=+6.43 cap=+74°  v=1.12 m/s  score=0.04  ftg(angle,v)=-10.6,2.05  front=2.85
+   26.50  [pilote] t=  26.5 s  SECOURS      x=+0.50 y=+7.50 cap=+67°  v=1.08 m/s  score=0.02  ftg(angle,v)=+3.2,1.15  front=1.64
+   27.52  [pilote] t=  27.5 s  SECOURS      x=+0.68 y=+8.27 cap=+95°  v=0.59 m/s  score=0.01  ftg(angle,v)=+22.2,0.60  front=0.81
+   28.54  [pilote] t=  28.5 s  SECOURS      x=+0.39 y=+8.86 cap=+137°  v=0.95 m/s  score=0.01  ftg(angle,v)=+19.4,1.21  front=1.39
+   29.57  [pilote] t=  29.6 s  SECOURS      x=-0.58 y=+9.30 cap=+174°  v=0.97 m/s  score=0.00  ftg(angle,v)=+25.8,1.02  front=1.34
+   30.59  [pilote] t=  30.6 s  SECOURS      x=-1.67 y=+9.13 cap=-163°  v=1.12 m/s  score=0.00  ftg(angle,v)=+5.0,3.34  front=2.90
+   31.62  [pilote] t=  31.6 s  SECOURS      x=-2.75 y=+8.76 cap=-160°  v=1.12 m/s  score=0.00  ftg(angle,v)=+1.6,2.54  front=3.63
+   32.64  [pilote] t=  32.6 s  SECOURS      x=-3.81 y=+8.32 cap=-153°  v=1.12 m/s  score=0.00  ftg(angle,v)=+11.5,1.73  front=2.45
+   33.66  [pilote] t=  33.7 s  SECOURS      x=-4.66 y=+7.57 cap=-124°  v=1.12 m/s  score=0.01  ftg(angle,v)=+15.9,1.47  front=1.87
+   34.69  [pilote] t=  34.7 s  SECOURS      x=-5.13 y=+6.55 cap=-109°  v=1.12 m/s  score=0.00  ftg(angle,v)=+4.3,4.07  front=1.34

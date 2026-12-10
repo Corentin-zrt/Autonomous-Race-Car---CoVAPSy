@@ -1,0 +1,6 @@
+image: piste_webots.png
+resolution: 0.020000
+origin: [-5.550001, -5.050000, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

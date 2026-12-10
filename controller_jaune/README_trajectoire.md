@@ -1,0 +1,42 @@
+# Voiture jaune : SLAM + trajectoire optimale (projet PSC)
+
+Dépendance : **numpy** seulement (matplotlib facultatif, pour `apercu_trajectoire.png`).
+
+## Utilisation dans Webots
+1. Lancer la simulation, cliquer sur la vue 3D, appuyer sur **A**.
+2. **Tour de cartographie** : la voiture roule en Follow The Gap (≤ 1,2 m/s) pendant que le SLAM
+   construit la carte. Quand elle revient au départ, la boucle est fermée (la dérive est corrigée
+   et la carte reconstruite).
+3. **Calcul** (quelques secondes, simulation figée) : trajectoire optimale + profil de vitesse.
+   Fichiers écrits ici : `carte_slam.png/.yaml` (même format que PSC/trajectoire),
+   `carte_slam.npz`, `trajectoire_course.csv`, `apercu_trajectoire.png`.
+4. **Course** : localisation sur la carte (scan matching + odométrie), suivi de la trajectoire en
+   pure pursuit, vitesse = profil optimal × facteur (0,8 au départ).
+
+Touches : **A** auto, **N** stop, **P/M** facteur de vitesse ±0,1, **C** refaire la cartographie
+(la position actuelle devient l'origine).
+
+Au run suivant, la carte et la trajectoire sont rechargées (`REUTILISER_CARTE = True`) : la voiture
+part directement en course. Cela suppose qu'elle démarre au même endroit (reset de la simulation).
+Si la localisation est perdue, la voiture repasse en Follow The Gap jusqu'à se relocaliser.
+En course, l'arrêt TTC ne se déclenche qu'en urgence (TTC < 0,4 s ou obstacle à < 35 cm).
+
+Pour voir le résultat avec les outils PSC :
+`python PSC/trajectoire/afficher_trajectoire.py carte_slam.yaml trajectoire_course.csv`
+
+## Fichiers
+| Fichier | Rôle |
+|---|---|
+| `controller_jaune.py` | Contrôleur : Follow The Gap + TTC d'origine, et les 3 phases ci-dessus |
+| `pilote_circuit.py` | Machine à états, SLAM avec odométrie + fermeture de boucle, pure pursuit |
+| `slam2d.py` | Copie de PSC/lidar/slam2d.py (sans modification) |
+| `trajectoire_np.py` | Méthode de PSC/trajectoire/trajectoire_optimale.py, réécrite sans scipy |
+| `carte_io.py` | Sauvegarde des cartes au format PSC (PNG écrit sans dépendance) |
+| `test_pilote_2d.py` | Test hors Webots : faux Webots + lidar simulé sur une carte de circuit |
+| `controller_jaune_original_ftg.py.bak` | Contrôleur d'origine |
+
+Paramètres de la voiture : `Voiture` dans `trajectoire_np.py` (TT-02 : empattement 0,257 m,
+braquage 19°, a_lat 4 m/s², etc.). Ajuste `a_lat_max` / `facteur_vitesse` si elle glisse.
+
+Test hors Webots (nécessite matplotlib, et une carte de circuit comme PSC/trajectoire/circuit.yaml) :
+`python test_pilote_2d.py chemin/vers/circuit.yaml --duree 110`
