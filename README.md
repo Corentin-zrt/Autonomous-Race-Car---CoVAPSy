@@ -10,7 +10,6 @@ pour la course [CoVAPSy](https://ajuton-ens.github.io/CourseVoituresAutonomesSac
 ├── lidar/                 Lidar Hokuyo UTM-30LX-EW : affichage live + SLAM 2D par scan matching
 ├── trajectoire/           Génération de circuit, trajectoire optimale et profil de vitesse
 ├── simulateur/            Projet Webots R2023b (piste, voiture TT-02, contrôleurs)
-├── sandbox/path_planning/ Éditeur de piste pygame + plus court chemin sur grille
 ├── tests/                 Tests automatiques (pytest)
 └── docs/                  Documents du projet (proposition INF10)
 ```
@@ -20,7 +19,6 @@ pour la course [CoVAPSy](https://ajuton-ens.github.io/CourseVoituresAutonomesSac
 | Lidar + SLAM | `python lidar/hokuyo_live.py` | [lidar/README.md](lidar/README.md) |
 | Trajectoire optimale | `python trajectoire/trajectoire_optimale.py trajectoire/circuit.yaml` | [trajectoire/README.md](trajectoire/README.md) |
 | Simulation | `simulateur/worlds/Piste_CoVAPSy_2023b.wbt` (Webots) | [simulateur/README.md](simulateur/README.md) |
-| Path planning | `python sandbox/path_planning/simulation.py` | – |
 
 ## Installation
 Python ≥ 3.10.
