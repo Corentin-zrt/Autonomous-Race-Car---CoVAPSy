@@ -205,6 +205,7 @@ class PiloteCircuit:
         self.correction_boucle = None
         self.traj = None
         self.i_proche = 0
+        self.cible = None                        # point visé par le pure pursuit (télémétrie)
         self.facteur_vitesse = 0.8
         self.scans_mauvais = 0
         self.DIST_TOUR_MIN = 8.0
@@ -421,6 +422,7 @@ class PiloteCircuit:
         Ld = min(max(0.45, 0.25 + 0.3 * v), 1.6)
         pas = np.mean(np.diff(self.traj["s"][:10]))
         j = (self.i_proche + int(round(Ld / pas))) % n
+        self.cible = (float(xy[j, 0]), float(xy[j, 1]))
         dx, dy = xy[j, 0] - x, xy[j, 1] - y
         alpha = _wrap(math.atan2(dy, dx) - th)
         delta = math.atan2(2 * self.L * math.sin(alpha), math.hypot(dx, dy))

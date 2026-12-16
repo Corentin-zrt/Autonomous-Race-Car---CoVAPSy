@@ -5,7 +5,10 @@ dans un mini-simulateur 2D : faux modules `vehicle` / `controller`, lidar
 360° simulé par lancer de rayons sur une carte de circuit, voiture modèle
 bicyclette (vitesse et braquage du 1er ordre).
 
-    python test_pilote_2d.py circuit.yaml [--duree 90]
+    python test_pilote_2d.py circuit.yaml [--duree 90] [--telemetrie]
+
+--telemetrie ouvre l'interface (../psc_telemetry) et tourne en temps réel :
+utile pour l'essayer ou la modifier sans Webots.
 
 circuit.yaml : carte au format PSC/trajectoire (ex. generer_circuit.py).
 Le départ est placé sur la ligne droite du bas, sens trigonométrique.
@@ -16,6 +19,7 @@ import math
 import os
 import runpy
 import sys
+import time
 import types
 
 import numpy as np
@@ -135,7 +139,9 @@ class Monde:
         return list(self._scan)
 
 
-def installer_faux_webots(monde, duree, touches):
+def installer_faux_webots(monde, duree, touches, temps_reel=False):
+    debut_mur = time.perf_counter()
+
     class Keyboard:
         def enable(self, *_): pass
 
@@ -169,6 +175,8 @@ def installer_faux_webots(monde, duree, touches):
             if monde.t >= duree:
                 return -1
             monde.etape()
+            if temps_reel:
+                time.sleep(max(0.0, debut_mur + monde.t - time.perf_counter()))
             return 0
 
     sys.modules["vehicle"] = types.SimpleNamespace(Driver=Driver)
@@ -189,11 +197,15 @@ def main():
                     help="désactive le SLAM (test rapide du Follow The Gap)")
     ap.add_argument("--garder-carte", action="store_true",
                     help="réutiliser carte_slam.npz / trajectoire_course.csv")
+    ap.add_argument("--telemetrie", action="store_true",
+                    help="ouvre l'interface et tourne en temps réel")
     a = ap.parse_args()
+    if not a.telemetrie:
+        os.environ.setdefault("PSC_TELEMETRIE", "0")
 
     obst = [tuple(float(v) for v in o.split(",")) for o in a.obstacles.split(";") if o]
     monde = Monde(a.carte, a.x0, a.y0, math.radians(a.cap0), obstacles=obst)
-    installer_faux_webots(monde, a.duree, [ord("A")])
+    installer_faux_webots(monde, a.duree, [ord("A")], a.telemetrie)
     for f in ("carte_slam.npz", "trajectoire_course.csv"):
         if not a.garder_carte and os.path.exists(os.path.join(ICI, f)):
             os.remove(os.path.join(ICI, f))

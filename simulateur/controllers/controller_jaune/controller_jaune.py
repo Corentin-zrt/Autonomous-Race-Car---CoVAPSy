@@ -10,16 +10,19 @@
 #   1. tour de cartographie en Follow The Gap pendant que le SLAM fait la carte,
 #   2. calcul de la trajectoire optimale et du profil de vitesse sur la carte,
 #   3. course : localisation sur la carte + suivi de la trajectoire.
+# Les donnees de conduite sont affichees en direct (telemetrie.py -> psc_telemetry).
 # Voir pilote_circuit.py. Version d'origine : controller_jaune_original_ftg.py.bak
 
 from vehicle import Driver
 from controller import Lidar
 import math
 import os
+import time
 import numpy as np
 
 from pilote_circuit import (PiloteCircuit, CARTOGRAPHIE, CALCUL, COURSE,
                             SECOURS)
+from telemetrie import Telemetrie
 
 driver = Driver()
 
@@ -78,20 +81,29 @@ def distance_frontale_m(donnees_lidar_m):
     return float(np.percentile(mesures_valides, 20))
 
 
+# dernieres consignes envoyees (pour la telemetrie) : m/s, degres > 0 a gauche
+consigne_vitesse_m_s = 0.0
+consigne_direction_degre = 0.0
+
+
 def set_vitesse_m_s(vitesse_m_s):
+    global consigne_vitesse_m_s
     speed = vitesse_m_s * 3.6
     if speed > maxSpeed:
         speed = maxSpeed
     if speed < 0:
         speed = 0
+    consigne_vitesse_m_s = speed / 3.6
     driver.setCruisingSpeed(speed)
 
 
 def set_direction_degre(angle_degre):
+    global consigne_direction_degre
     if angle_degre > maxangle_degre:
         angle_degre = maxangle_degre
     elif angle_degre < -maxangle_degre:
         angle_degre = -maxangle_degre
+    consigne_direction_degre = angle_degre
     angle = -angle_degre * 3.14 / 180
     driver.setSteeringAngle(angle)
 
@@ -207,7 +219,21 @@ temps_dernier_affichage_s = 0.0
 distance_m = float("inf")
 phase_precedente = None
 
+telemetrie = Telemetrie(pilote, basicTimeStep / 1000.0, maxangle_degre)
+
+
+def envoyer_etat():
+    """Etat complet de la voiture, envoye a l'interface a chaque pas."""
+    telemetrie.etat(driver.getTime(), auto=modeAuto, conduite=conduite,
+                    v=vitesse_mesuree_m_s, v_cons=consigne_vitesse_m_s,
+                    braq=-math.degrees(driver.getSteeringAngle()),
+                    braq_cons=consigne_direction_degre,
+                    d_avant=distance_m, calcul_s=time.perf_counter() - debut_calcul)
+
+
 while driver.step() != -1:
+    debut_calcul = time.perf_counter()
+    conduite = "ARRET"      # algorithme qui commande la voiture a ce pas
     while True:
         # recuperation de la touche clavier
         currentKey = keyboard.getKey()
@@ -270,8 +296,12 @@ while driver.step() != -1:
                          ranges=np.array([d[1] for d in diag_scans]),
                          cloud=np.array([d[2] for d in diag_scans]))
         # SLAM : seulement en mode auto (voiture a l'arret sinon)
+        points = points_lidar(donnees_lidar_brutes)
         if modeAuto or pilote.phase != CARTOGRAPHIE:
-            pilote.nouveau_scan(points_lidar(donnees_lidar_brutes))
+            pilote.nouveau_scan(points)
+        telemetrie.scan(temps_s, points, N_LIDAR)
+        if pilote.phase == CALCUL:
+            envoyer_etat()      # la simulation se fige pendant le calcul : prevenir avant
 
     if not modeAuto:
         set_direction_degre(0)
@@ -283,16 +313,19 @@ while driver.step() != -1:
             # puis le Follow The Gap continue de conduire
             set_vitesse_m_s(0)
             pilote.calculer_trajectoire()
+        conduite = "FOLLOW THE GAP"
         conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
     elif modeAuto:
         if pilote.phase == CALCUL:
             set_vitesse_m_s(0)
             pilote.calculer_trajectoire()
         elif pilote.phase == COURSE:
+            conduite = "PURE PURSUIT"
             vitesse_m_s, angle_degre = pilote.commande_course(vitesse_mesuree_m_s)
             set_direction_degre(angle_degre)
             set_vitesse_m_s(vitesse_m_s)
         else:   # CARTOGRAPHIE ou SECOURS (localisation perdue)
+            conduite = "FOLLOW THE GAP"
             conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
 
     if pilote.phase != phase_precedente or pilote.message:
@@ -311,3 +344,5 @@ while driver.step() != -1:
               f"  front={distance_m:.2f}"
               + (f"  parcouru={pilote.dist_parcourue:.1f} m"
                  if pilote.phase == CARTOGRAPHIE else ""))
+
+    envoyer_etat()
