@@ -28,3 +28,5 @@ simulateur/controllers/controller_jaune/trajectoire_course.csv
 simulateur/controllers/controller_jaune/apercu_trajectoire.png
 runs/
 scans*.csv
+simulateur/controllers/controller_jaune/journal_jaune.txt
+simulateur/controllers/controller_jaune/diag_lidar.npz
