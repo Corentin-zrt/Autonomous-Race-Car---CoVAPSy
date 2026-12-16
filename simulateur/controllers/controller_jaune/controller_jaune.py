@@ -46,6 +46,8 @@ def pose_vraie_lidar():
         R = NOEUD_VOITURE.getOrientation()
     except Exception:
         return None
+    if not (np.all(np.isfinite(p)) and np.all(np.isfinite(R))):
+        return None
     th = math.atan2(R[3], R[0])
     x, y = p[0] + 0.20 * math.cos(th), p[1] + 0.20 * math.sin(th)
     if _ref_vraie is None:
@@ -218,6 +220,23 @@ def verifier_convention(brut):
     return True
 
 
+def obstacle_devant(pts, v):
+    """Nombre d'impacts lidar dans un couloir devant la voiture qui ne sont
+    pas des murs de la carte figee (autre voiture, objet deplace...)."""
+    if pts is None or not len(pts):
+        return 0
+    portee = 0.5 + 0.8 * max(v, 0.0)
+    m = (pts[:, 0] > 0.10) & (pts[:, 0] < portee) & (np.abs(pts[:, 1]) < 0.20)
+    if not m.any():
+        return 0
+    x, y, th = pilote.pose
+    c, s_ = math.cos(th), math.sin(th)
+    p = pts[m]
+    w = np.column_stack([x + c * p[:, 0] - s_ * p[:, 1], y + s_ * p[:, 0] + c * p[:, 1]])
+    M, _, _ = pilote.slam.lisses()[0].interp(w)
+    return int(np.sum(M < 0.3))
+
+
 def conduite_follow_the_gap(vitesse_max):
     """Follow The Gap simplifie, vitesse plafonnee pendant la cartographie."""
     global dernier_ftg
@@ -265,6 +284,8 @@ sur_trajectoire = False
 diag_course = []   # par scan : t, v, braquage, pose estimee (3), pose reelle (3),
                    # score, nb points, phase, tours finis, sur trajectoire
 vraie = None
+evitement_jusqua = -1.0
+en_evitement = False
 
 while driver.step() != -1:
     while True:
@@ -337,6 +358,13 @@ while driver.step() != -1:
         vraie = pose_vraie_lidar()
         if modeAuto or pilote.phase != CARTOGRAPHIE:
             pilote.nouveau_scan(pts_scan)
+        if sur_trajectoire and pilote.phase == COURSE:
+            n_obs = obstacle_devant(pts_scan, vitesse_mesuree_m_s)
+            if n_obs >= 4:
+                if temps_s >= evitement_jusqua:
+                    journal(f"[pilote] obstacle hors carte devant ({n_obs} points) "
+                            "-> evitement en Follow The Gap")
+                evitement_jusqua = temps_s + 0.6
         if modeAuto:
             diag_course.append([temps_s, vitesse_mesuree_m_s,
                                 -driver.getSteeringAngle(), *pilote.pose,
@@ -385,7 +413,16 @@ while driver.step() != -1:
             # la carte continue de se completer pendant les tours en FTG
             pilote.carte_continue = TOURS_FTG > 1
             conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
+        elif pilote.phase == COURSE and sur_trajectoire and temps_s < evitement_jusqua:
+            # obstacle hors carte devant (autre voiture) : Follow The Gap pour
+            # le contourner, puis retour sur la trajectoire
+            conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
+            en_evitement = True
         elif pilote.phase == COURSE and sur_trajectoire:
+            if en_evitement:
+                en_evitement = False
+                pilote.i_proche = int(np.argmin(np.hypot(
+                    *(pilote.traj["xy"] - pilote.arriere()[:2]).T)))
             vitesse_m_s, angle_degre = pilote.commande_course(vitesse_mesuree_m_s)
             set_direction_degre(angle_degre)
             set_vitesse_m_s(vitesse_m_s)
