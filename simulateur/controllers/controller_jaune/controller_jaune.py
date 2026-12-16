@@ -10,25 +10,69 @@
 #   1. tour de cartographie en Follow The Gap pendant que le SLAM fait la carte,
 #   2. calcul de la trajectoire optimale et du profil de vitesse sur la carte,
 #   3. course : localisation sur la carte + suivi de la trajectoire.
+# Les donnees de conduite sont affichees en direct (telemetrie.py -> psc_telemetry).
 # Voir pilote_circuit.py. Version d'origine : controller_jaune_original_ftg.py.bak
 
 from vehicle import Driver
+try:
+    from vehicle import Car          # Car = Driver + encodeurs de roues
+except ImportError:
+    Car = None
 from controller import Lidar
 import math
 import os
+import time
 import numpy as np
+import trajectoire_np as tnp
 
 from pilote_circuit import (PiloteCircuit, CARTOGRAPHIE, CALCUL, COURSE,
                             SECOURS)
+from carte_live import CarteLive
+from lidar_tournant import LidarTournant
+from telemetrie import Telemetrie
 
-driver = Driver()
+driver = Car() if Car is not None else Driver()
+
+# Position reelle (diagnostic) : disponible si la voiture est superviseur
+# (champ supervisor TRUE dans le monde). Repere : celui du SLAM (lidar au
+# depart = origine, cap 0), pour comparer a la pose estimee.
+try:
+    NOEUD_VOITURE = driver.getSelf()
+except Exception:
+    NOEUD_VOITURE = None
+_ref_vraie = None
+
+
+def pose_vraie_lidar():
+    """Pose reelle du lidar dans le repere du SLAM, ou None."""
+    global _ref_vraie
+    if NOEUD_VOITURE is None:
+        return None
+    try:
+        p = NOEUD_VOITURE.getPosition()
+        R = NOEUD_VOITURE.getOrientation()
+    except Exception:
+        return None
+    if not (np.all(np.isfinite(p)) and np.all(np.isfinite(R))):
+        return None
+    th = math.atan2(R[3], R[0])
+    x, y = p[0] + 0.20 * math.cos(th), p[1] + 0.20 * math.sin(th)
+    if _ref_vraie is None:
+        _ref_vraie = (x, y, th)
+    x0, y0, th0 = _ref_vraie
+    c, s = math.cos(th0), math.sin(th0)
+    dx, dy = x - x0, y - y0
+    return np.array([c * dx + s * dy, -s * dx + c * dy,
+                     (th - th0 + math.pi) % (2 * math.pi) - math.pi])
 
 basicTimeStep = int(driver.getBasicTimeStep())
 sensorTimeStep = 4 * basicTimeStep
 
 # Lidar
 lidar = Lidar("RpLidarA2")
-lidar.enable(sensorTimeStep)
+# lu a chaque pas : le lidar "tournant" de Webots met a jour un secteur de
+# ~90 deg par pas, le scan est recompose dans lidar_tournant.py
+lidar.enable(basicTimeStep)
 lidar.enablePointCloud()
 
 # clavier
@@ -78,20 +122,29 @@ def distance_frontale_m(donnees_lidar_m):
     return float(np.percentile(mesures_valides, 20))
 
 
+# dernieres consignes envoyees (pour la telemetrie) : m/s, degres > 0 a gauche
+consigne_vitesse_m_s = 0.0
+consigne_direction_degre = 0.0
+
+
 def set_vitesse_m_s(vitesse_m_s):
+    global consigne_vitesse_m_s
     speed = vitesse_m_s * 3.6
     if speed > maxSpeed:
         speed = maxSpeed
     if speed < 0:
         speed = 0
+    consigne_vitesse_m_s = speed / 3.6
     driver.setCruisingSpeed(speed)
 
 
 def set_direction_degre(angle_degre):
+    global consigne_direction_degre
     if angle_degre > maxangle_degre:
         angle_degre = maxangle_degre
     elif angle_degre < -maxangle_degre:
         angle_degre = -maxangle_degre
+    consigne_direction_degre = angle_degre
     angle = -angle_degre * 3.14 / 180
     driver.setSteeringAngle(angle)
 
@@ -101,12 +154,12 @@ def follow_the_gap(donnees_lidar):
     gauche). Renvoie (angle_degre, vitesse_m_s) : moyenne des angles ponderee
     par la distance^1.5 (on braque vers la ou c'est le plus degage), vitesse
     proportionnelle a la distance devant."""
-    poids = donnees_lidar ** 1.5
-    somme_poids = np.sum(poids[0:90]) + np.sum(poids[270:359])
+    poids = donnees_lidar ** 2
+    somme_poids = np.sum(donnees_lidar[0:90]) + np.sum(donnees_lidar[270:359])
     if somme_poids <= 0:
         return 0.0, 0.5
     angle_degre = np.sum(ANGLESFTG * poids) / somme_poids
-    vitesse_m_s = max(0.7 * donnees_lidar[0], 0.5)
+    vitesse_m_s = 0.9 * donnees_lidar[0]
     return angle_degre, vitesse_m_s
 
 
@@ -114,24 +167,48 @@ def follow_the_gap(donnees_lidar):
 # Trajectoire optimale (PSC)
 # ----------------------------------------------------------------------
 VITESSE_CARTOGRAPHIE_MAX = 1.2   # m/s pendant le tour de cartographie
-FTG_SEUL = True                  # True : Follow The Gap conduit tout le temps
-                                 # (trajectoire optimale ignoree)
-REUTILISER_CARTE = not FTG_SEUL  # recharge carte + trajectoire d'un run precedent
-                                 # (en FTG seul : nouvelle carte a chaque run)
+TOURS_FTG = 2                    # tours en Follow The Gap avant de suivre la
+                                 # trajectoire optimale. Tour 1 : carte, recadree
+                                 # a la fin ; tours suivants en FTG : la carte se
+                                 # complete ; puis carte figee + trajectoire recalculee
+REUTILISER_CARTE = False         # True : recharge carte + trajectoire d'un run
+                                 # precedent (course directe sur la trajectoire)
+RAYON_LIGNE_M = 0.8              # passage a moins de 0,8 m du depart = tour fini
 AVANCE_LIDAR_M = 0.20            # lidar 20 cm devant l'essieu arriere (proto)
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 
+# Trajectoire : marge aux murs de 25 cm (l'erreur de localisation atteint
+# 0,25 m par endroits). Limites MESUREES dans Webots (runs_claude, run2/run3) :
+# - acceleration laterale : plafond ~1,15 m/s2 en virage (direction en butee),
+#   max ponctuel 1,56 -> 1,0 ;
+# - acceleration / freinage reels atteints : 1,5 / 2,05 m/s2 -> x0,8 ;
+# - direction : butee reelle ~18,5 deg sous 0,7 m/s seulement (~10 deg a
+#   1 m/s, ~5 deg a 1,4 m/s) -> 17 deg en planification, et les epingles plus
+#   serrees se passent a v_braquage_sature.
+VOITURE = tnp.Voiture(empattement=0.257, marge=0.25, v_max=4.0,
+                      a_lat_max=1.0, a_acc_max=1.2, a_frein_max=1.6,
+                      braquage_max_deg=17.0, v_braquage_sature=0.6)
 pilote = PiloteCircuit(DOSSIER, empattement=0.257, avance_lidar=AVANCE_LIDAR_M,
-                       braquage_max_deg=maxangle_degre,
+                       braquage_max_deg=maxangle_degre, voiture=VOITURE,
                        reutiliser=REUTILISER_CARTE)
+pilote.facteur_vitesse = float(os.environ.get("PSC_FACTEUR", "1.0"))
 if pilote.message:
     print("[pilote]", pilote.message)
+
+# Fenetre "carte SLAM en temps reel" (processus separe, ne ralentit pas la
+# boucle). False pour la desactiver, ou PSC_CARTE=0 dans l'environnement.
+AFFICHER_CARTE = os.environ.get("PSC_CARTE", "1") != "0"
+carte_live = CarteLive(periode_s=0.2, periode_carte_s=0.5) if AFFICHER_CARTE else None
 
 N_LIDAR = lidar.getHorizontalResolution()
 # Convention du programme d'origine : rayon k a l'angle -k * 360/N (sens
 # horaire, k = 0 devant). Verifiee au 1er scan avec le nuage de points.
 ANGLES_LIDAR = -np.arange(N_LIDAR) * 2 * np.pi / N_LIDAR
 convention_verifiee = False
+# recomposition des scans (lidar tournant) ; False = ancien comportement
+RECOMPOSER_SCANS = os.environ.get("PSC_RECOMPOSER", "1") != "0"
+lidar_tournant = LidarTournant(N_LIDAR, ANGLES_LIDAR, empattement=0.257,
+                               avance_lidar=AVANCE_LIDAR_M)
 
 
 def points_lidar(brut):
@@ -165,6 +242,53 @@ def verifier_convention(brut):
     else:
         journal("[pilote] convention lidar verifiee (k=0 devant, sens horaire)")
     return True
+
+
+def obstacle_devant(pts, v):
+    """Nombre d'impacts lidar dans un couloir devant la voiture qui ne sont
+    pas des murs de la carte figee (autre voiture, objet deplace...)."""
+    if pts is None or not len(pts):
+        return 0
+    portee = 0.5 + 0.8 * max(v, 0.0)
+    m = (pts[:, 0] > 0.10) & (pts[:, 0] < portee) & (np.abs(pts[:, 1]) < 0.20)
+    if not m.any():
+        return 0
+    x, y, th = pilote.pose
+    c, s_ = math.cos(th), math.sin(th)
+    p = pts[m]
+    w = np.column_stack([x + c * p[:, 0] - s_ * p[:, 1], y + s_ * p[:, 0] + c * p[:, 1]])
+    M, _, _ = pilote.slam.lisses()[0].interp(w)
+    return int(np.sum(M < 0.3))
+
+
+_odo = {"enc": None, "v": 0.0}
+
+
+def vitesse_odometrie(dt):
+    """Vitesse (m/s) pour l'odometrie : encodeurs des roues arriere si
+    disponibles, sinon getCurrentSpeed() (qui sous-estime de 7-15 % et renvoie
+    parfois -0,2 / -0,3 m/s en roulant vite). Les sauts impossibles
+    (> 15 m/s^2) sont ignores."""
+    v = None
+    if Car is not None:
+        try:
+            enc = np.array([driver.getWheelEncoder(Car.WHEEL_REAR_RIGHT),
+                            driver.getWheelEncoder(Car.WHEEL_REAR_LEFT)])
+            if np.all(np.isfinite(enc)):
+                if _odo["enc"] is not None:
+                    v = float(np.mean(enc - _odo["enc"])) / dt * driver.getRearWheelRadius()
+                _odo["enc"] = enc
+        except Exception:
+            v = None
+    if v is None or not np.isfinite(v):
+        v = driver.getCurrentSpeed() / 3.6
+    if np.isfinite(v) and v < -0.05 and _odo["v"] > 0.3:
+        v = _odo["v"]          # faux recul pendant que la voiture avance
+    if not np.isfinite(v) or abs(v - _odo["v"]) > 15.0 * dt:
+        v = _odo["v"] + float(np.clip(v - _odo["v"], -15.0 * dt, 15.0 * dt)) \
+            if np.isfinite(v) else _odo["v"]
+    _odo["v"] = v
+    return v
 
 
 def conduite_follow_the_gap(vitesse_max):
@@ -206,8 +330,34 @@ print("a : mode auto, n : stop, c : refaire la cartographie, "
 temps_dernier_affichage_s = 0.0
 distance_m = float("inf")
 phase_precedente = None
+tours_finis = 1 if pilote.phase == COURSE else 0   # carte rechargee = deja un tour
+if REUTILISER_CARTE and pilote.phase == COURSE:
+    tours_finis = TOURS_FTG                          # course directe
+loin_du_depart = False
+sur_trajectoire = False
+diag_course = []   # par scan : t, v, braquage, pose estimee (3), pose reelle (3),
+                   # score, nb points, phase, tours finis, sur trajectoire
+vraie = None
+derniere_cmd = (float("nan"), float("nan"))   # (v consigne m/s, braquage rad) du suivi
+diag_fin = []      # par pas de simulation, 1500 pas sur la trajectoire
+evitement_jusqua = -1.0
+en_evitement = False
+
+telemetrie = Telemetrie(pilote, basicTimeStep / 1000.0, maxangle_degre)
+
+
+def envoyer_etat():
+    """Etat complet de la voiture, envoye a l'interface a chaque pas."""
+    telemetrie.etat(driver.getTime(), auto=modeAuto, conduite=conduite,
+                    v=vitesse_mesuree_m_s, v_cons=consigne_vitesse_m_s,
+                    braq=-math.degrees(driver.getSteeringAngle()),
+                    braq_cons=consigne_direction_degre,
+                    d_avant=distance_m, calcul_s=time.perf_counter() - debut_calcul)
+
 
 while driver.step() != -1:
+    debut_calcul = time.perf_counter()
+    conduite = "ARRET"      # algorithme qui commande la voiture a ce pas
     while True:
         # recuperation de la touche clavier
         currentKey = keyboard.getKey()
@@ -234,12 +384,14 @@ while driver.step() != -1:
             print(f"[pilote] facteur de vitesse {pilote.facteur_vitesse:.1f}")
 
     # odometrie (vitesse mesuree + angle de braquage reel ; Webots : > 0 = droite)
-    vitesse_mesuree_m_s = driver.getCurrentSpeed() / 3.6
-    pilote.odometrie(vitesse_mesuree_m_s, -driver.getSteeringAngle(),
-                     basicTimeStep / 1000.0)
+    vitesse_mesuree_m_s = vitesse_odometrie(basicTimeStep / 1000.0)
+    v_odo = vitesse_mesuree_m_s * pilote.echelle_v
+    pilote.odometrie(v_odo, -driver.getSteeringAngle(), basicTimeStep / 1000.0)
+    lidar_tournant.odometrie(v_odo, -driver.getSteeringAngle(), basicTimeStep / 1000.0)
 
     # acquisition des donnees du lidar
     donnees_lidar_brutes = lidar.getRangeImage()
+    lidar_tournant.mesure(donnees_lidar_brutes)
     for i in range(360):
         indice_lidar = (-i) % 360
         if (donnees_lidar_brutes[indice_lidar] > 0) and (donnees_lidar_brutes[indice_lidar] < 20):
@@ -270,30 +422,99 @@ while driver.step() != -1:
                          ranges=np.array([d[1] for d in diag_scans]),
                          cloud=np.array([d[2] for d in diag_scans]))
         # SLAM : seulement en mode auto (voiture a l'arret sinon)
+        pts_scan = (lidar_tournant.points() if RECOMPOSER_SCANS
+                    else points_lidar(donnees_lidar_brutes))
+        vraie = pose_vraie_lidar()
         if modeAuto or pilote.phase != CARTOGRAPHIE:
-            pilote.nouveau_scan(points_lidar(donnees_lidar_brutes))
+            pilote.nouveau_scan(pts_scan)
+        telemetrie.scan(temps_s, pts_scan, N_LIDAR)
+        if pilote.phase == CALCUL:
+            envoyer_etat()      # la simulation se fige pendant le calcul : prevenir avant
+        if sur_trajectoire and pilote.phase == COURSE:
+            n_obs = obstacle_devant(pts_scan, vitesse_mesuree_m_s)
+            if n_obs >= 4:
+                if temps_s >= evitement_jusqua:
+                    journal(f"[pilote] obstacle hors carte devant ({n_obs} points) "
+                            "-> evitement en Follow The Gap")
+                evitement_jusqua = temps_s + 0.6
+        if modeAuto:
+            diag_course.append([temps_s, vitesse_mesuree_m_s,
+                                -driver.getSteeringAngle(), *pilote.pose,
+                                *(vraie if vraie is not None else [np.nan] * 3),
+                                pilote.slam.score, len(pts_scan),
+                                ["CARTOGRAPHIE", "CALCUL", "COURSE", "SECOURS"].index(pilote.phase),
+                                tours_finis, float(sur_trajectoire),
+                                driver.getCurrentSpeed() / 3.6, pilote.echelle_v,
+                                derniere_cmd[0], derniere_cmd[1], pilote.i_proche])
+            if len(diag_course) % 40 == 0:
+                np.save(os.path.join(DOSSIER, "diag_course.npy"), np.array(diag_course))
+        if carte_live is not None:
+            carte_live.publier(pilote, pts_scan, temps_s, verite=vraie,
+                               etiquette=f"tour {tours_finis + 1} "
+                               + ("trajectoire" if sur_trajectoire else "FTG"))
 
     if not modeAuto:
         set_direction_degre(0)
         set_vitesse_m_s(0)
 
-    if modeAuto and FTG_SEUL:
+    # comptage des tours apres la cartographie (passages pres du depart)
+    if pilote.phase == COURSE and pilote.chemin:
+        d_depart = float(np.hypot(*(pilote.arriere()[:2] - pilote.chemin[0])))
+        if d_depart > 2.0:
+            loin_du_depart = True
+        elif loin_du_depart and d_depart < RAYON_LIGNE_M:
+            loin_du_depart = False
+            tours_finis += 1
+            journal(f"[pilote] tour {tours_finis} termine")
+            if tours_finis == TOURS_FTG:
+                # carte completee pendant les tours en FTG : on la fige et on
+                # recalcule la trajectoire dessus avant de la suivre
+                pilote.carte_continue = False
+                set_vitesse_m_s(0)
+                pilote.calculer_trajectoire()
+                pilote.i_proche = int(np.argmin(np.hypot(
+                    *(pilote.traj["xy"] - pilote.arriere()[:2]).T)))
+                journal("[pilote] -> suivi de la trajectoire optimale "
+                        f"(vitesse x{pilote.facteur_vitesse:.1f}, touches P / M)")
+    sur_trajectoire = pilote.traj is not None and tours_finis >= TOURS_FTG
+
+    if modeAuto:
         if pilote.phase == CALCUL:
-            # fin du premier tour : sauvegarde carte SLAM + trajectoire,
-            # puis le Follow The Gap continue de conduire
+            # fin du 1er tour : boucle fermee, carte figee, trajectoire calculee
             set_vitesse_m_s(0)
             pilote.calculer_trajectoire()
-        conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
-    elif modeAuto:
-        if pilote.phase == CALCUL:
-            set_vitesse_m_s(0)
-            pilote.calculer_trajectoire()
-        elif pilote.phase == COURSE:
+            tours_finis, loin_du_depart = 1, False
+            # la carte continue de se completer pendant les tours en FTG
+            pilote.carte_continue = TOURS_FTG > 1
+            conduite = "FOLLOW THE GAP"
+            conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
+        elif pilote.phase == COURSE and sur_trajectoire and temps_s < evitement_jusqua:
+            # obstacle hors carte devant (autre voiture) : Follow The Gap pour
+            # le contourner, puis retour sur la trajectoire
+            conduite = "FOLLOW THE GAP"
+            conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
+            en_evitement = True
+        elif pilote.phase == COURSE and sur_trajectoire:
+            if en_evitement:
+                en_evitement = False
+                pilote.i_proche = int(np.argmin(np.hypot(
+                    *(pilote.traj["xy"] - pilote.arriere()[:2]).T)))
+            conduite = "PURE PURSUIT"   # suivi de la trajectoire (commande_course)
             vitesse_m_s, angle_degre = pilote.commande_course(vitesse_mesuree_m_s)
+            derniere_cmd = (vitesse_m_s, math.radians(angle_degre))
             set_direction_degre(angle_degre)
             set_vitesse_m_s(vitesse_m_s)
-        else:   # CARTOGRAPHIE ou SECOURS (localisation perdue)
+        else:   # CARTOGRAPHIE, tours en FTG, ou SECOURS (localisation perdue)
+            conduite = "FOLLOW THE GAP"
             conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
+
+    # diagnostic fin (chaque pas) : reponse reelle de la direction et de la vitesse
+    if sur_trajectoire and len(diag_fin) < 1500:
+        diag_fin.append([temps_s, derniere_cmd[1], -driver.getSteeringAngle(),
+                         derniere_cmd[0], vitesse_mesuree_m_s,
+                         *(pose_vraie_lidar() if NOEUD_VOITURE is not None else [np.nan] * 3)])
+        if len(diag_fin) == 1500:
+            np.save(os.path.join(DOSSIER, "diag_fin.npy"), np.array(diag_fin))
 
     if pilote.phase != phase_precedente or pilote.message:
         if pilote.message:
@@ -305,9 +526,16 @@ while driver.step() != -1:
     if modeAuto and temps_s - temps_dernier_affichage_s > 1.0:
         temps_dernier_affichage_s = temps_s
         x, y, th = pilote.arriere()
-        journal(f"[pilote] t={temps_s:6.1f} s  {pilote.phase:<12} x={x:+.2f} y={y:+.2f} "
+        vj = pose_vraie_lidar()
+        journal(f"[pilote] t={temps_s:6.1f} s  {pilote.phase:<12} tour {tours_finis + 1} "
+              f"{'TRAJ' if sur_trajectoire else 'FTG '} x={x:+.2f} y={y:+.2f} "
               f"cap={math.degrees(th):+.0f}°  v={vitesse_mesuree_m_s:.2f} m/s  "
               f"score={pilote.slam.score:.2f}  ftg(angle,v)={dernier_ftg[0]:+.1f},{dernier_ftg[1]:.2f}"
-              f"  front={distance_m:.2f}"
+              f"  front={distance_m:.2f}  echelle_v={pilote.echelle_v:.2f}"
+              + (f"  ERREUR={math.hypot(*(pilote.pose[:2] - vj[:2])):.2f} m "
+                 f"{math.degrees((pilote.pose[2] - vj[2] + math.pi) % (2 * math.pi) - math.pi):+.0f}°"
+                 if vj is not None else "")
               + (f"  parcouru={pilote.dist_parcourue:.1f} m"
                  if pilote.phase == CARTOGRAPHIE else ""))
+
+    envoyer_etat()

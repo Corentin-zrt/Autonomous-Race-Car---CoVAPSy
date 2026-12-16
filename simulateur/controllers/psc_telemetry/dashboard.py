@@ -3,46 +3,25 @@ from __future__ import annotations
 
 import time
 from collections import deque
+from dataclasses import replace
 
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from . import theme
-from .messages import Imu, Reset, Scan
+from .messages import Carte, Etat, Imu, Reset, Scan, Trajectoire
 from .recorder import Recorder
 from .sources import HISTORY_S, MAX_DT, ReplaySource, ZmqSource
+from .vue_conduite import VueConduite
+from .widgets import Led, Ring, Tile, fmt_time, panel
 
 TICK_MS = 33                    # rafraîchissement d'affichage (~30 images/s)
 RING_RADII = (1, 2, 5, 10, 20, 30)
 DANGER_M = 1.0                  # points plus proches que ça en rouge
 CAR_X = (-0.30, 0.02)           # silhouette TT-02 : le LiDAR est à l'avant, x vers l'avant
 CAR_Y = (-0.095, 0.095)
-
-
-def fmt_time(s):
-    s = max(0.0, float(s))
-    return f"{int(s // 60):02d}:{s % 60:04.1f}"
-
-
-class Ring:
-    """Tampon circulaire numpy (lignes = [t, ax, ay, az, gx, gy, gz])."""
-
-    def __init__(self, cap=4000, cols=7):
-        self.cap, self.data, self.n = cap, np.zeros((2 * cap, cols)), 0
-
-    def clear(self):
-        self.n = 0
-
-    def append(self, row):
-        if self.n == 2 * self.cap:
-            self.data[:self.cap] = self.data[self.cap:]
-            self.n = self.cap
-        self.data[self.n] = row
-        self.n += 1
-
-    def view(self):
-        return self.data[max(0, self.n - self.cap):self.n]
+FLUX = ("etat", "scan", "imu")  # flux surveillés (voyant, fréquence, pertes)
 
 
 class RateMeter:
@@ -65,72 +44,24 @@ class RateMeter:
         return (len(self.ts) - 1) / (self.ts[-1] - self.ts[0])
 
 
-class Tile(QtWidgets.QFrame):
-    """Grosse valeur numérique façon écran de pit-wall."""
-
-    def __init__(self, caption, unit=""):
-        super().__init__()
-        self.setObjectName("panel")
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(10, 6, 10, 6)
-        lay.setSpacing(0)
-        cap = QtWidgets.QLabel(caption.upper())
-        cap.setObjectName("cap")
-        self.val = QtWidgets.QLabel("—")
-        self.val.setObjectName("val")
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(self.val)
-        u = QtWidgets.QLabel(unit)
-        u.setObjectName("unit")
-        row.addWidget(u, 0, QtCore.Qt.AlignmentFlag.AlignBottom)
-        row.addStretch(1)
-        lay.addWidget(cap)
-        lay.addLayout(row)
-        self._last = None
-
-    def set(self, text, color=theme.TEXT):
-        if (text, color) != self._last:
-            self._last = (text, color)
-            self.val.setText(text)
-            self.val.setStyleSheet(f"color: {color};")
-
-
-class Led(QtWidgets.QLabel):
-    def __init__(self, text):
-        super().__init__(f"● {text}")
-        self._c = None
-        self.set(theme.MUTED)
-
-    def set(self, color):
-        if color != self._c:
-            self._c = color
-            self.setStyleSheet(f"color: {color}; font-weight: 700;")
-
-
-def panel(layout):
-    f = QtWidgets.QFrame()
-    f.setObjectName("panel")
-    f.setLayout(layout)
-    return f
-
-
 class Dashboard(QtWidgets.QMainWindow):
     def __init__(self, endpoint="tcp://127.0.0.1:5555", replay_path=None, runs_dir="runs"):
         super().__init__()
         self.setWindowTitle("PSC CoVAPSy — Télémétrie")
-        self.resize(1500, 900)
+        ecran = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        self.resize(min(1500, int(0.95 * ecran.width())), min(900, int(0.92 * ecran.height())))
         self.endpoint = endpoint
         self.recorder = Recorder(runs_dir)
         self.runs_dir = runs_dir
         self.source = None
-        self.ring = Ring()
+        self.ring = Ring(cap=4000, cols=7)      # t, ax, ay, az, gx, gy, gz
         self.yaw = 0.0
         self._prev_imu_t = None
-        self.rate = {"scan": RateMeter(), "imu": RateMeter()}
-        self.last_seq = {"scan": None, "imu": None}
+        self.rate = {k: RateMeter() for k in FLUX}
+        self.last_seq = dict.fromkeys(FLUX)
         self.lost = 0
         self.latency = deque(maxlen=60)
-        self.last_rx = {"scan": 0.0, "imu": 0.0}
+        self.last_rx = dict.fromkeys(FLUX, 0.0)
         self.t_src = 0.0
         self._build_ui()
         if replay_path:
@@ -157,12 +88,16 @@ class Dashboard(QtWidgets.QMainWindow):
         title.setObjectName("title")
         self.chip = QtWidgets.QLabel("EN ATTENTE")
         self.chip.setObjectName("chip")
-        self.led_scan, self.led_imu = Led("LIDAR"), Led("IMU")
+        self.chip_phase, self.chip_conduite = QtWidgets.QLabel(), QtWidgets.QLabel()
+        for c in (self.chip_phase, self.chip_conduite):
+            c.setObjectName("chip")
+            c.hide()
+        self.led = {"etat": Led("VOITURE"), "scan": Led("LIDAR"), "imu": Led("IMU")}
         self.lbl_src = QtWidgets.QLabel("")
         self.lbl_src.setObjectName("key")
         self.lbl_clock = QtWidgets.QLabel("T+ 00:00.0")
         self.lbl_clock.setObjectName("num")
-        for w in (title, self.chip, self.led_scan, self.led_imu, self.lbl_src):
+        for w in (title, self.chip, self.chip_phase, self.chip_conduite, *self.led.values(), self.lbl_src):
             hb.addWidget(w)
             hb.addSpacing(10)
         hb.addStretch(1)
@@ -172,12 +107,18 @@ class Dashboard(QtWidgets.QMainWindow):
         header.setLayout(hb)
         root.addWidget(header)
 
-        # corps
-        body = QtWidgets.QHBoxLayout()
+        # corps : un onglet pour la conduite, un pour les capteurs bruts
+        self.conduite = VueConduite()
+        capteurs = QtWidgets.QWidget()
+        body = QtWidgets.QHBoxLayout(capteurs)
+        body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(8)
         body.addWidget(self._build_lidar_panel(), 3)
         body.addLayout(self._build_right_column(), 2)
-        root.addLayout(body, 1)
+        self.onglets = QtWidgets.QTabWidget()
+        self.onglets.addTab(self.conduite, "CONDUITE")
+        self.onglets.addTab(capteurs, "CAPTEURS")
+        root.addWidget(self.onglets, 1)
 
         # barre du bas
         root.addWidget(self._build_bottom_bar())
@@ -257,7 +198,7 @@ class Dashboard(QtWidgets.QMainWindow):
         # courbes IMU
         lay = QtWidgets.QVBoxLayout()
         top = QtWidgets.QHBoxLayout()
-        cap = QtWidgets.QLabel(f"IMU — {int(HISTORY_S)} DERNIÈRES SECONDES")
+        cap = QtWidgets.QLabel(f"IMU — {int(HISTORY_S['imu'])} DERNIÈRES SECONDES")
         cap.setObjectName("cap")
         btn = QtWidgets.QPushButton("Zéro cap")
         btn.clicked.connect(lambda: setattr(self, "yaw", 0.0))
@@ -278,7 +219,7 @@ class Dashboard(QtWidgets.QMainWindow):
         # « timing tower » : état de la chaîne d'acquisition
         grid = QtWidgets.QGridLayout()
         self.stat = {}
-        rows = (("scan_hz", "LIDAR"), ("imu_hz", "IMU"), ("lat", "LATENCE"),
+        rows = (("etat_hz", "VOITURE"), ("scan_hz", "LIDAR"), ("imu_hz", "IMU"), ("lat", "LATENCE"),
                 ("valid", "POINTS VALIDES"), ("lost", "PAQUETS PERDUS"))
         for i, (k, name) in enumerate(rows):
             key = QtWidgets.QLabel(name)
@@ -296,7 +237,7 @@ class Dashboard(QtWidgets.QMainWindow):
         p = pg.PlotWidget()
         p.showGrid(x=True, y=True, alpha=0.15)
         p.setLabel("left", ylabel)
-        p.setXRange(-HISTORY_S, 0, padding=0)
+        p.setXRange(-HISTORY_S["imu"], 0, padding=0)
         p.enableAutoRange(axis="y")
         p.setMouseEnabled(x=False, y=False)
         p.setMenuEnabled(False)
@@ -346,11 +287,16 @@ class Dashboard(QtWidgets.QMainWindow):
         self.yaw, self._prev_imu_t = 0.0, None
         for m in self.rate.values():
             m.clear()
-        self.last_seq = {"scan": None, "imu": None}
+        self.last_seq = dict.fromkeys(FLUX)
         self.lost = 0
         self.latency.clear()
-        self.last_rx = {"scan": 0.0, "imu": 0.0}
+        self.last_rx = dict.fromkeys(FLUX, 0.0)
         self._valid = None
+        self.carte = self.traj = None           # dernières reçues (pour un enregistrement lancé ensuite)
+        self._onglet_choisi = False
+        self.conduite.reset()
+        self.chip_phase.hide()
+        self.chip_conduite.hide()
         self.pts_far.setData([], [])
         self.pts_near.setData([], [])
 
@@ -400,6 +346,9 @@ class Dashboard(QtWidgets.QMainWindow):
             return
         if not self.recorder.active:
             self.recorder.start()
+            for m in (self.carte, self.traj):   # déjà affichées : à inclure dans le run
+                if m is not None:
+                    self.recorder.add(replace(m, t=self.t_src))
             self.btn_rec.setText("■ STOP")
             self.btn_rec.setStyleSheet(f"background: {theme.RED}; font-weight: 700;")
         else:
@@ -424,26 +373,68 @@ class Dashboard(QtWidgets.QMainWindow):
     def tick(self):
         now = time.time()
         msgs = self.source.poll()
-        last_scan, imu_changed = None, False
+        last_scan, imu_changed, etat_changed = None, False, False
         for m in msgs:
+            if self._nouveau_lancement(m):
+                last_scan, imu_changed, etat_changed = None, False, False
             if isinstance(m, Scan):
                 self._on_stream("scan", m, now)
+                self.conduite.ajouter_scan(m)
                 last_scan = m
             elif isinstance(m, Imu):
                 self._on_stream("imu", m, now)
                 self._on_imu(m)
                 imu_changed = True
+            elif isinstance(m, Etat):
+                self._on_stream("etat", m, now)
+                self.conduite.ajouter_etat(m)
+                etat_changed = True
+            elif isinstance(m, Carte):
+                self.carte = m
+                self.conduite.ajouter_carte(m)
+            elif isinstance(m, Trajectoire):
+                # renvoyée à tous quand un autre dashboard se connecte : ne rien effacer pour rien
+                if self.traj is None or (m.t, m.seq) != (self.traj.t, self.traj.seq):
+                    self.traj = m
+                    self.conduite.ajouter_traj(m)
             elif isinstance(m, Reset):
                 self.ring.clear()
                 self.yaw, self._prev_imu_t = m.yaw, None
+                self.carte = self.traj = None
+                self.conduite.reset()
                 imu_changed = True
             if self.recorder.active:
                 self.recorder.add(m)
+        if not self._onglet_choisi and any(isinstance(m, (Imu, Etat)) for m in msgs):
+            # source sans données de conduite (psc_bridge, ancien run) : ouvrir l'onglet des capteurs
+            self._onglet_choisi = True
+            self.onglets.setCurrentIndex(0 if any(isinstance(m, Etat) for m in msgs) else 1)
         if last_scan is not None:
             self._draw_scan(last_scan)
         if imu_changed:
             self._draw_imu()
+        if etat_changed:
+            self.conduite.dessiner()
         self._update_status(now)
+
+    def _nouveau_lancement(self, m):
+        """La simulation a été relancée (numérotation repartie de zéro) : tout remettre à zéro."""
+        flux = {Scan: "scan", Imu: "imu", Etat: "etat"}.get(type(m))
+        if flux is None or not self.source.live or self.last_seq[flux] is None \
+                or m.seq >= self.last_seq[flux]:
+            return False
+        if self.recorder.active:
+            self.toggle_record()                # termine et sauvegarde le run précédent
+        carte, traj = self.carte, self.traj
+        self._reset_state()
+        # carte ou trajectoire du nouveau lancement arrivée juste avant ce message : la garder
+        if carte is not None and carte.t <= m.t:
+            self.carte = carte
+            self.conduite.ajouter_carte(carte)
+        if traj is not None and traj.t <= m.t:
+            self.traj = traj
+            self.conduite.ajouter_traj(traj)
+        return True
 
     def _on_stream(self, kind, m, now):
         self.t_src = m.t
@@ -495,7 +486,7 @@ class Dashboard(QtWidgets.QMainWindow):
                 c.setData([], [])
             return
         tt = v[:, 0]
-        i0 = int(np.searchsorted(tt, tt[-1] - HISTORY_S))
+        i0 = int(np.searchsorted(tt, tt[-1] - HISTORY_S["imu"]))
         x = tt[i0:] - tt[-1]
         for k in range(3):
             self.curves_acc[k].setData(x, v[i0:, 1 + k])
@@ -510,24 +501,36 @@ class Dashboard(QtWidgets.QMainWindow):
         self.t_yaw.set(f"{yaw:+7.1f}")
         self.lbl_clock.setText(f"T+ {fmt_time(self.t_src)}")
 
+        etat = self.conduite.etat
         if live:
-            ok_s, ok_i = now - self.last_rx["scan"] < 1.0, now - self.last_rx["imu"] < 1.0
-            self.led_scan.set(theme.GREEN if ok_s else theme.RED)
-            self.led_imu.set(theme.GREEN if ok_i else theme.RED)
-            state = ("LIVE", theme.GREEN) if (ok_s or ok_i) else ("EN ATTENTE", theme.AMBER)
+            ok = {k: now - self.last_rx[k] < 1.0 for k in FLUX}
+            for k, led in self.led.items():     # gris : flux jamais reçu, rouge : flux interrompu
+                led.set(theme.GREEN if ok[k] else theme.RED if self.last_rx[k] else theme.MUTED)
+            if any(ok.values()):
+                state = ("LIVE", theme.GREEN)
+            elif etat is not None and etat.phase == "CALCUL":
+                state = ("CALCUL DE LA TRAJECTOIRE…", theme.CYAN)
+            else:
+                state = ("EN PAUSE" if any(self.last_rx.values()) else "EN ATTENTE", theme.AMBER)
         else:
-            has_s, has_i = self.source.scan_t.size > 0, self.source.imu_t.size > 0
-            self.led_scan.set(theme.CYAN if has_s else theme.MUTED)
-            self.led_imu.set(theme.CYAN if has_i else theme.MUTED)
+            for k, led in self.led.items():
+                led.set(theme.CYAN if self.source.contient(k) else theme.MUTED)
             state = ("REPLAY", theme.CYAN)
             self.btn_play.setText("⏸" if self.source.playing else "▶")
             if not self.slider.isSliderDown():
                 self.slider.setValue(int(1000 * self.source.position / max(self.source.duration, 1e-9)))
             self.lbl_pos.setText(f"{fmt_time(self.source.position)} / {fmt_time(self.source.duration)}")
+        if etat is not None:
+            self.chip_phase.setText(f"PHASE : {etat.phase}")
+            self.chip_conduite.setText(f"CONDUITE : {etat.conduite}")
+            self.chip_phase.setStyleSheet(
+                f"color: {theme.RED if etat.phase == 'SECOURS' else theme.TEXT};")
+            self.chip_phase.show()
+            self.chip_conduite.show()
         self.chip.setText(state[0])
         self.chip.setStyleSheet(f"color: {state[1]}; border-color: {state[1]};")
 
-        for k, name in (("scan", "scan_hz"), ("imu", "imu_hz")):
+        for k, name in (("etat", "etat_hz"), ("scan", "scan_hz"), ("imu", "imu_hz")):
             hz = self.rate[k].hz()
             self.stat[name].setText("—" if hz is None else f"{hz:6.1f} Hz")
         if live and self.latency:
@@ -540,8 +543,8 @@ class Dashboard(QtWidgets.QMainWindow):
         self.stat["valid"].setText("—" if v is None else f"{v:5.1f} %")
 
         if self.recorder.active:
-            n_s, n_i = self.recorder.counts
-            self.lbl_rec.setText(f"REC {fmt_time(self.recorder.elapsed)} — {n_s} scans, {n_i} IMU")
+            n_s, n_i, n_e = self.recorder.counts
+            self.lbl_rec.setText(f"REC {fmt_time(self.recorder.elapsed)} — {n_e} états, {n_s} scans, {n_i} IMU")
 
     def closeEvent(self, e):
         self.timer.stop()  # plus aucun poll() après la fermeture de la source
@@ -551,9 +554,15 @@ class Dashboard(QtWidgets.QMainWindow):
         super().closeEvent(e)
 
 
-def run(endpoint, replay_path=None, runs_dir="runs"):
+def run(endpoint, replay_path=None, runs_dir="runs", auto=False):
+    """auto : lancé par le contrôleur ; quitte aussitôt si une fenêtre écoute déjà cette source."""
     import sys
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+    nom = "psc_telemetry_" + "".join(c if c.isalnum() else "_" for c in endpoint) + ".lock"
+    verrou = QtCore.QLockFile(QtCore.QDir(QtCore.QDir.tempPath()).filePath(nom))
+    verrou.setStaleLockTime(0)          # seul un processus mort libère le verrou
+    if not replay_path and not verrou.tryLock(0) and auto:
+        return 0
     win = Dashboard(endpoint, replay_path, runs_dir)
     win.show()
     return app.exec()

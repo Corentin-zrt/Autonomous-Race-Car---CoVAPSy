@@ -1,6 +1,7 @@
 # Voiture jaune : SLAM + trajectoire optimale (projet PSC)
 
-Dépendance : **numpy** seulement (matplotlib facultatif, pour `apercu_trajectoire.png`).
+Dépendance : **numpy** seulement (matplotlib facultatif, pour `apercu_trajectoire.png` ; pyzmq,
+pyqtgraph et PyQt6 facultatifs, pour l'interface de télémétrie).
 
 ## Utilisation dans Webots
 1. Lancer la simulation, cliquer sur la vue 3D, appuyer sur **A**.
@@ -29,6 +30,7 @@ Pour voir le résultat avec les outils PSC :
 |---|---|
 | `controller_jaune.py` | Contrôleur : Follow The Gap + TTC d'origine, et les 3 phases ci-dessus |
 | `pilote_circuit.py` | Machine à états, SLAM avec odométrie + fermeture de boucle, pure pursuit |
+| `telemetrie.py` | Métriques de conduite envoyées à l'interface `../psc_telemetry` |
 | `slam2d.py` | Copie de PSC/lidar/slam2d.py (sans modification) |
 | `trajectoire_np.py` | Méthode de PSC/trajectoire/trajectoire_optimale.py, réécrite sans scipy |
 | `carte_io.py` | Sauvegarde des cartes au format PSC (PNG écrit sans dépendance) |
@@ -40,3 +42,30 @@ braquage 19°, a_lat 4 m/s², etc.). Ajuste `a_lat_max` / `facteur_vitesse` si e
 
 Test hors Webots (nécessite matplotlib, et une carte de circuit comme PSC/trajectoire/circuit.yaml) :
 `python test_pilote_2d.py chemin/vers/circuit.yaml --duree 110`
+
+## Carte en temps réel
+
+Au lancement du contrôleur, une fenêtre « Carte SLAM - voiture jaune » s'ouvre
+(`carte_live.py`, processus séparé : la boucle de contrôle n'attend jamais).
+Elle montre la carte du SLAM, la voiture (essieu arrière + cap), le dernier
+scan lidar, le chemin parcouru et, une fois calculée, la trajectoire optimale.
+La carte ne se remplit qu'en mode auto (touche A). Le cadrage suit la voiture ;
+après un zoom à la main, touche F pour revenir au cadrage automatique.
+Pour la désactiver : `PSC_CARTE=0` dans l'environnement. Nécessite matplotlib.
+
+## Lidar de Webots et dérive du SLAM
+
+Le RpLidarA2 de Webots est un lidar « tournant » : à chaque pas de 32 ms la
+tête tourne de ~138° mais seul un secteur de ~90° est mesuré. L'image de
+`getRangeImage()` est donc une mosaïque de secteurs pris à des instants
+différents, déformée quand la voiture roule. `lidar_tournant.py` lit l'image à
+chaque pas, date chaque colonne et replace tous les impacts à l'instant du scan
+avec l'odométrie (`PSC_RECOMPOSER=0` pour revenir à l'ancien comportement).
+
+Le cap odométrique est peu fiable (glissement) : son poids dans le recalage
+est faible (`POIDS_ODO` dans `pilote_circuit.py`). La fermeture de boucle en fin
+de premier tour cherche autour de l'estimée (±20°, ±0,6 m), répartit la
+correction sur le tour, reconstruit la carte puis la fige.
+
+Test hors Webots, lidar en mosaïque comme dans Webots :
+`python test_pilote_2d.py piste_webots.yaml --x0 -1.87 --y0 -1.96 --cap0 4 --lidar-tournant`

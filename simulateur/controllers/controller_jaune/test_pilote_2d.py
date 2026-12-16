@@ -5,7 +5,10 @@ dans un mini-simulateur 2D : faux modules `vehicle` / `controller`, lidar
 360° simulé par lancer de rayons sur une carte de circuit, voiture modèle
 bicyclette (vitesse et braquage du 1er ordre).
 
-    python test_pilote_2d.py circuit.yaml [--duree 90]
+    python test_pilote_2d.py circuit.yaml [--duree 90] [--telemetrie]
+
+--telemetrie ouvre l'interface (../psc_telemetry) et tourne en temps réel :
+utile pour l'essayer ou la modifier sans Webots.
 
 circuit.yaml : carte au format PSC/trajectoire (ex. generer_circuit.py).
 Le départ est placé sur la ligne droite du bas, sens trigonométrique.
@@ -16,6 +19,7 @@ import math
 import os
 import runpy
 import sys
+import time
 import types
 
 import numpy as np
@@ -76,6 +80,10 @@ class Monde:
         self.a_lat_max = 0.0
         self.angles = -np.arange(360) * 2 * np.pi / 360    # convention CoVAPSy
         self._scan = None
+        # lidar "tournant" comme dans Webots : tete a 12 tr/s, camera de 90 deg,
+        # un secteur rendu par pas -> image en mosaique (voir lidar_tournant.py)
+        self.tournant = False
+        self.tete_deg = 0.0
 
     def etape(self):
         dv = self.v_cons - self.v
@@ -108,16 +116,25 @@ class Monde:
             lx, ly = self.x0 + 0.2 * c0, self.y0 + 0.2 * s0
             wx, wy = lx + c0 * ax_ - s0 * ay_, ly + s0 * ax_ + c0 * ay_
             err = math.hypot(wx - self.x, wy - self.y)
+            self.err_cap = math.degrees((ath + self.th0 - self.th + math.pi) % (2 * math.pi) - math.pi)
             self.phases.append(p.phase)
-        self.historique.append((self.t, self.x, self.y, self.v, err))
-        if int(round(self.t / self.dt)) % 4 == 0:
+        self.historique.append((self.t, self.x, self.y, self.v, err,
+                                getattr(self, "err_cap", np.nan)))
+        if self.tournant:
+            if self._scan is None:
+                self._scan = self._lancer_rayons()
+            self.tete_deg = (self.tete_deg + 360 * 12 * self.dt) % 360
+            ecart = (np.arange(360) - self.tete_deg + 180) % 360 - 180
+            cols = np.nonzero(np.abs(ecart) <= 45)[0]
+            self._scan[cols] = self._lancer_rayons(cols)
+        elif int(round(self.t / self.dt)) % 4 == 0:
             self._scan = self._lancer_rayons()
 
-    def _lancer_rayons(self):
+    def _lancer_rayons(self, cols=None):
         lx = self.x + 0.2 * math.cos(self.th)
         ly = self.y + 0.2 * math.sin(self.th)
         r = np.arange(0.1, 12.0, 0.01)
-        a = self.th + self.angles
+        a = self.th + (self.angles if cols is None else self.angles[cols])
         X = lx + np.cos(a)[:, None] * r[None, :]
         Y = ly + np.sin(a)[:, None] * r[None, :]
         jx = np.clip(((X - self.o[0]) / self.res).astype(int), 0, self.mur.shape[1] - 1)
@@ -125,7 +142,7 @@ class Monde:
         touche = self.mur[jy, jx]
         i = np.argmax(touche, axis=1)
         d = np.where(touche.any(axis=1), r[i], np.inf)
-        d = d + self.rng.normal(0, self.bruit, d.shape)
+        d = np.round(d + self.rng.normal(0, self.bruit, d.shape), 2)
         # carrosserie : quelques auto-réflexions à 5-8 cm comme dans Webots
         return d
 
@@ -135,7 +152,9 @@ class Monde:
         return list(self._scan)
 
 
-def installer_faux_webots(monde, duree, touches):
+def installer_faux_webots(monde, duree, touches, temps_reel=False):
+    debut_mur = time.perf_counter()
+
     class Keyboard:
         def enable(self, *_): pass
 
@@ -155,6 +174,9 @@ def installer_faux_webots(monde, duree, touches):
         def getPointCloud(self):
             d = np.array(monde.scan())
             return [Point(r * math.cos(a), r * math.sin(a)) for r, a in zip(d, monde.angles)]
+        def getMinFrequency(self): return 12.0
+        def getMaxFrequency(self): return 12.0
+        def setFrequency(self, f): pass
 
     class Driver:
         def getBasicTimeStep(self): return monde.dt * 1000
@@ -169,6 +191,8 @@ def installer_faux_webots(monde, duree, touches):
             if monde.t >= duree:
                 return -1
             monde.etape()
+            if temps_reel:
+                time.sleep(max(0.0, debut_mur + monde.t - time.perf_counter()))
             return 0
 
     sys.modules["vehicle"] = types.SimpleNamespace(Driver=Driver)
@@ -187,13 +211,20 @@ def main():
                     help="autres voitures arrêtées : 'x,y,cap;x,y,cap'")
     ap.add_argument("--ftg-seul", action="store_true",
                     help="désactive le SLAM (test rapide du Follow The Gap)")
+    ap.add_argument("--lidar-tournant", action="store_true",
+                    help="lidar en mosaique de secteurs, comme le RpLidarA2 de Webots")
     ap.add_argument("--garder-carte", action="store_true",
                     help="réutiliser carte_slam.npz / trajectoire_course.csv")
+    ap.add_argument("--telemetrie", action="store_true",
+                    help="ouvre l'interface et tourne en temps réel")
     a = ap.parse_args()
+    if not a.telemetrie:
+        os.environ.setdefault("PSC_TELEMETRIE", "0")
 
     obst = [tuple(float(v) for v in o.split(",")) for o in a.obstacles.split(";") if o]
     monde = Monde(a.carte, a.x0, a.y0, math.radians(a.cap0), obstacles=obst)
-    installer_faux_webots(monde, a.duree, [ord("A")])
+    monde.tournant = a.lidar_tournant
+    installer_faux_webots(monde, a.duree, [ord("A")], a.telemetrie)
     for f in ("carte_slam.npz", "trajectoire_course.csv"):
         if not a.garder_carte and os.path.exists(os.path.join(ICI, f)):
             os.remove(os.path.join(ICI, f))
@@ -218,8 +249,10 @@ def main():
         m = ph == nom
         if m.any():
             e = h[-len(ph):, 4][m]
+            ec = np.abs(h[-len(ph):, 5][m])
             print(f"erreur de localisation {nom:<12}: moy {np.nanmean(e):.3f} m, "
-                  f"max {np.nanmax(e):.3f} m ({m.sum() * monde.dt:.1f} s)")
+                  f"max {np.nanmax(e):.3f} m, cap moy {np.nanmean(ec):.1f} deg "
+                  f"max {np.nanmax(ec):.1f} deg ({m.sum() * monde.dt:.1f} s)")
     # temps des tours en course (passage près du départ)
     pres = np.hypot(h[:, 1] - a.x0, h[:, 2] - a.y0) < 0.4
     t_pass = h[1:, 0][pres[1:] & ~pres[:-1]]

@@ -79,7 +79,13 @@ class SlamOdometrie(ScanMatchingSLAM):
     * a priori odométrique dans le Gauss-Newton (poids POIDS_ODO) ;
     * mode localisation seule (carte figée)."""
 
-    POIDS_ODO = (20.0, 20.0, 20.0)   # par point : (x, y en 1/m², cap en 1/rad²)
+    # par point : (x, y en 1/m², cap en 1/rad²). Le cap odométrique (modèle
+    # bicyclette sans glissement) est peu fiable dans Webots : poids faible,
+    # c'est le recalage lidar qui fixe le cap. (20 sur le cap -> dérive de
+    # ~50° par tour avec 15 % d'erreur sur le braquage, test_pilote_2d.py)
+    # Position : poids faible aussi (Webots : getCurrentSpeed sous-estime la
+    # vitesse de 7 à 15 %, et le lidar sait mieux recaler).
+    POIDS_ODO = (2.0, 2.0, 0.5)
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -206,8 +212,23 @@ class PiloteCircuit:
         self.traj = None
         self.i_proche = 0
         self.facteur_vitesse = 0.8
+        # suivi de trajectoire (commande_course)
+        self.T_ANTICIPATION = 0.20               # s : retard direction + lacet
+        self.T_REPONSE_VITESSE = 0.30            # s : retard de la vitesse
+        self.ecart_lat = 0.0
+        self.cible = None
         self.scans_mauvais = 0
         self.DIST_TOUR_MIN = 8.0
+        self.RAYON_RETOUR = 3.0                  # m : zone de recherche de la fermeture
+        self.carte_continue = False              # True : la carte se met encore à jour en COURSE
+        # étalonnage en ligne de la vitesse odométrique : rapport entre le
+        # déplacement recalé par le lidar et celui prévu par l'odométrie
+        self.echelle_v = 1.0
+        self._etal_odo = 0.0
+        self._etal_corr = 0.0
+        self._ds_scan = 0.0
+        self._essais_reloc = 0
+        self._essais_fermeture = 0
         self.DIST_DEPART = 1.5                   # m cartographiés pour la carte de départ
         self.SCORE_MIN = 0.25
         self.message = ""
@@ -237,8 +258,16 @@ class PiloteCircuit:
                         "refaire la cartographie)")
 
     def _installer_traj(self, data):
-        self.traj = dict(xy=np.column_stack([data["x_m"], data["y_m"]]),
-                         v=np.asarray(data["v_mps"]), s=np.asarray(data["s_m"]))
+        xy = np.column_stack([data["x_m"], data["y_m"]])
+        try:
+            cap, k = np.asarray(data["cap_rad"]), np.asarray(data["courbure_1pm"])
+        except (KeyError, ValueError, IndexError):
+            t = np.roll(xy, -1, 0) - np.roll(xy, 1, 0)
+            cap = np.arctan2(t[:, 1], t[:, 0])
+            ds = np.hypot(*(np.roll(xy, -1, 0) - xy).T)
+            k = _wrap(np.roll(cap, -1) - cap) / np.maximum(ds, 1e-6)
+        self.traj = dict(xy=xy, v=np.asarray(data["v_mps"]), s=np.asarray(data["s_m"]),
+                         cap=cap, k=k)
         self.i_proche = int(np.argmin(np.hypot(*(self.traj["xy"] - self.arriere()[:2]).T)))
 
     def recommencer_cartographie(self):
@@ -259,6 +288,7 @@ class PiloteCircuit:
         if not (np.isfinite(v) and np.isfinite(braquage_rad)) or dt <= 0:
             return
         ds = v * dt
+        self._ds_scan += ds
         dth = ds * math.tan(braquage_rad) / self.L
         r = self.slam.predire(self.arriere(), ds, dth)
         self.pose = np.array([r[0] + self.avance_lidar * math.cos(r[2]),
@@ -269,8 +299,11 @@ class PiloteCircuit:
     # ------------------------------------------------------------ scans
     def nouveau_scan(self, pts_lidar):
         """pts_lidar : (N,2) impacts dans le repère du lidar (x avant, y gauche)."""
-        maj = self.phase == CARTOGRAPHIE
+        maj = (self.phase == CARTOGRAPHIE
+               or (self.carte_continue and self.phase == COURSE))
+        prevue = self.pose.copy()
         self.pose = self.slam.recaler(pts_lidar, self.pose.copy(), maj_carte=maj)
+        self._etalonner(prevue)
         if self.phase == CARTOGRAPHIE:
             if len(pts_lidar) >= 20:
                 self.scans.append((self.pose.copy(), pts_lidar.copy(),
@@ -281,10 +314,12 @@ class PiloteCircuit:
             if self.carte_depart is None and self.dist_parcourue > self.DIST_DEPART:
                 self.carte_depart = [m.L.copy() for m in self.slam.maps]
             if (self.dist_parcourue > self.DIST_TOUR_MIN
-                    and np.hypot(*(p - self.chemin[0])) < 2.0
+                    and np.hypot(*(p - self.chemin[0])) < self.RAYON_RETOUR
                     and self.carte_depart is not None):
                 self._essayer_fermeture(pts_lidar)
         elif self.phase in (COURSE, SECOURS):
+            if self.phase == SECOURS:
+                self._relocaliser(pts_lidar)
             if self.slam.score < self.SCORE_MIN:
                 self.scans_mauvais += 1
             else:
@@ -297,6 +332,22 @@ class PiloteCircuit:
                 self.i_proche = int(np.argmin(np.hypot(*(self.traj["xy"] - self.arriere()[:2]).T)))
                 self.message = "localisation retrouvée"
 
+    def _etalonner(self, prevue):
+        """Corrige l'échelle de la vitesse odométrique : sur ~3 m de
+        recalages réussis, compare l'avance recalée à l'avance prévue."""
+        ds, self._ds_scan = self._ds_scan, 0.0
+        if self.slam.score < 0.55 or ds <= 0.01 or self.phase == SECOURS:
+            return
+        th = prevue[2]
+        corr = ((self.pose[0] - prevue[0]) * math.cos(th)
+                + (self.pose[1] - prevue[1]) * math.sin(th))
+        self._etal_odo += ds
+        self._etal_corr += corr
+        if self._etal_odo > 3.0:
+            r = (self._etal_odo + self._etal_corr) / self._etal_odo
+            self.echelle_v = float(np.clip(self.echelle_v * math.sqrt(max(r, 0.5)), 0.8, 1.3))
+            self._etal_odo = self._etal_corr = 0.0
+
     # ------------------------------------------------------------ boucle
     def _essayer_fermeture(self, pts):
         """Recale le scan courant sur la carte du départ (sans dérive) ; si le
@@ -307,7 +358,14 @@ class PiloteCircuit:
             g = GridMap.__new__(GridMap)
             g.res, g.n, g.origin, g.L = m.res, m.n, m.origin, L
             cartes.append(g)
-        pose = self.pose.copy()
+        # La dérive accumulée sur le tour peut dépasser le bassin de
+        # convergence du recalage : on part de plusieurs poses autour de
+        # l'estimée (cap ±20°, position ±0,6 m), sur la grille grossière,
+        # puis on affine la meilleure. Un scan sur 4 seulement (coût).
+        self._essais_fermeture += 1
+        if self._essais_fermeture % 4:
+            return
+        pose = self._recherche_large(cartes, pts, self.pose)
         for lvl in reversed(range(len(cartes))):
             for _ in range(2):
                 pose = self.slam._match(cartes[lvl], pts, pose, 8)
@@ -326,6 +384,40 @@ class PiloteCircuit:
         if score < 0.5 or np.hypot(*(arr[:2] - self.chemin[0])) > 0.5:
             return
         self._fermer_boucle(pose)
+
+    def _recherche_large(self, cartes, pts, centre, dxy=0.6, dth_deg=20):
+        """Recalage multi-départs sur la grille grossière (cap ±dth_deg,
+        position ±dxy) : rattrape une erreur plus grande que le bassin de
+        convergence d'un recalage simple. Renvoie la meilleure pose."""
+        grossiere = cartes[-1]
+        meilleur, pose = -1.0, centre.copy()
+        for dth in np.radians(np.arange(-dth_deg, dth_deg + 1, 5)):
+            for dx in np.linspace(-dxy, dxy, 5):
+                for dy in np.linspace(-dxy, dxy, 5):
+                    g = centre + (dx, dy, dth)
+                    g = self.slam._match(grossiere, pts, g, 4)
+                    sc = float(np.mean(grossiere.interp(self.slam._transform(g, pts))[0]))
+                    if sc > meilleur:
+                        meilleur, pose = sc, g
+        return pose
+
+    def _relocaliser(self, pts):
+        """Localisation perdue : cherche la pose autour de l'odométrie
+        (±0,8 m, ±30°) sur la carte figée, un scan sur 3."""
+        self._essais_reloc += 1
+        if self._essais_reloc % 3 or len(pts) < 20:
+            return
+        cartes = self.slam.lisses()
+        pose = self._recherche_large(cartes, pts, self.pose, dxy=0.8, dth_deg=30)
+        for lvl in reversed(range(len(cartes))):
+            pose = self.slam._match_prior(cartes[lvl], pts, pose, pose, 6)
+        M, _, _ = cartes[0].interp(self.slam._transform(pose, pts))
+        if float(np.mean(M)) > 0.6:
+            pose[2] = _wrap(pose[2])
+            self.pose = pose
+            self.slam.pose = pose.copy()
+            self.slam.prev_pose = pose.copy()
+            self.slam.score = float(np.mean(M))
 
     def _fermer_boucle(self, pose_vraie):
         """Répartit l'erreur de fermeture le long du tour puis reconstruit la carte."""
@@ -376,7 +468,8 @@ class PiloteCircuit:
                             **{f"L{k}": m.L for k, m in enumerate(self.slam.maps)})
         tnp.sauver_csv(self._f("trajectoire_course.csv"), r, self.voiture)
         self._installer_traj(dict(x_m=r["xy"][:, 0], y_m=r["xy"][:, 1],
-                                  v_mps=r["v"], s_m=r["s"]))
+                                  v_mps=r["v"], s_m=r["s"], cap_rad=r["cap"],
+                                  courbure_1pm=r["k"]))
         print(f"[pilote] trajectoire : {r['s'][-1]:.1f} m, tour théorique "
               f"{r['temps_tour']:.2f} s, v {r['v'].min():.1f}-{r['v'].max():.1f} m/s "
               f"-> carte_slam.png/.yaml, trajectoire_course.csv")
@@ -417,16 +510,42 @@ class PiloteCircuit:
         fen = (self.i_proche + np.arange(-10, 40)) % n
         d = np.hypot(xy[fen, 0] - x, xy[fen, 1] - y)
         self.i_proche = int(fen[np.argmin(d)])
+        i = self.i_proche
         v = max(v_mesuree if np.isfinite(v_mesuree) else 0.0, 0.0)
-        Ld = min(max(0.45, 0.25 + 0.3 * v), 1.6)
-        pas = np.mean(np.diff(self.traj["s"][:10]))
-        j = (self.i_proche + int(round(Ld / pas))) % n
-        dx, dy = xy[j, 0] - x, xy[j, 1] - y
-        alpha = _wrap(math.atan2(dy, dx) - th)
-        delta = math.atan2(2 * self.L * math.sin(alpha), math.hypot(dx, dy))
+        pas = float(np.mean(np.diff(self.traj["s"][:10])))
+        cap_t, k_t = self.traj["cap"], self.traj["k"]
+        # écarts à la trajectoire (essieu arrière) : e > 0 = voiture à gauche,
+        # psi > 0 = voiture tournée vers la gauche de la trajectoire
+        c, s_ = math.cos(cap_t[i]), math.sin(cap_t[i])
+        e = -s_ * (x - xy[i, 0]) + c * (y - xy[i, 1])
+        psi = _wrap(th - cap_t[i])
+        self.ecart_lat = e
+        # 1. anticipation : courbure de la trajectoire un peu en avant
+        #    (retard de la direction + du lacet), moyennée sur ~0,3 m
+        i0 = i + int(round(v * self.T_ANTICIPATION / pas))
+        idx = (i0 + np.arange(0, max(1, int(round(0.3 / pas))) + 1)) % n
+        k_ff = float(np.mean(k_t[idx]))
+        # 2. correction d'écart (loi cinématique essieu arrière, amortissement
+        #    critique sur la distance Ld) : Ld plus courte dans les virages serrés
+        Ld = (0.35 + 0.30 * v) / (1.0 + 0.4 * abs(k_ff))
+        Ld = min(max(Ld, 0.35), 0.9)
+        k_e, k_psi = 1.0 / (Ld * Ld), 2.0 / Ld
+        den = max(0.5, 1.0 - k_ff * e)
+        k_cmd = k_ff * math.cos(psi) / den - k_psi * math.sin(psi) - k_e * e
+        delta = math.atan(self.L * k_cmd)
         delta = max(-self.braquage_max, min(self.braquage_max, delta))
-        # vitesse : profil anticipé de ~0,4 s (temps de réponse de la voiture)
-        k_ant = int(round(max(v, 1.0) * 0.4 / pas))
-        idx = (self.i_proche + np.arange(0, k_ant + 1)) % n
-        v_cons = float(vp[idx].min()) * self.facteur_vitesse
+        j = (i + int(round(Ld / pas))) % n
+        self.cible = (float(xy[j, 0]), float(xy[j, 1]))
+        # 3. vitesse : profil x facteur, avec freinage anticipé qui respecte la
+        #    décélération réelle (a_frein) et le temps de réponse de la vitesse
+        vf = vp * self.facteur_vitesse
+        a_fr = self.voiture.a_frein_max
+        m = int(round(4.0 / pas))
+        idx = (i + np.arange(0, m + 1)) % n
+        d = np.maximum(np.arange(0, m + 1) * pas - v * self.T_REPONSE_VITESSE, 0.0)
+        v_cons = float(np.min(np.sqrt(vf[idx] ** 2 + 2.0 * a_fr * d)))
+        # 4. hors trajectoire : on ralentit pour laisser la direction rattraper
+        if abs(e) > 0.15:
+            v_cons *= max(0.5, 1.0 - 2.0 * (abs(e) - 0.15))
+        v_cons = max(v_cons, 0.3)
         return v_cons, math.degrees(delta)
