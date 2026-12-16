@@ -34,6 +34,11 @@ lidar = Lidar("RpLidarA2")
 lidar.enable(sensorTimeStep)
 lidar.enablePointCloud()
 
+# gyroscope : cap de l'odometrie
+gyro = driver.getDevice("gyro")
+if gyro:
+    gyro.enable(basicTimeStep)
+
 # clavier
 keyboard = driver.getKeyboard()
 keyboard.enable(sensorTimeStep)
@@ -135,7 +140,9 @@ DOSSIER = os.path.dirname(os.path.abspath(__file__))
 
 pilote = PiloteCircuit(DOSSIER, empattement=0.257, avance_lidar=AVANCE_LIDAR_M,
                        braquage_max_deg=maxangle_degre,
-                       reutiliser=REUTILISER_CARTE)
+                       reutiliser=REUTILISER_CARTE,
+                       facteur_roues=1.069,   # mesure au GPS dans Webots R2023b
+                       retard_lidar=0.08)     # s, mesure en comparant les scans aux murs
 if pilote.message:
     print("[pilote]", pilote.message)
 
@@ -262,7 +269,8 @@ while driver.step() != -1:
     # odometrie (vitesse mesuree + angle de braquage reel ; Webots : > 0 = droite)
     vitesse_mesuree_m_s = driver.getCurrentSpeed() / 3.6
     pilote.odometrie(vitesse_mesuree_m_s, -driver.getSteeringAngle(),
-                     basicTimeStep / 1000.0)
+                     basicTimeStep / 1000.0,
+                     lacet=gyro.getValues()[2] if gyro else None)
 
     # acquisition des donnees du lidar
     donnees_lidar_brutes = lidar.getRangeImage()

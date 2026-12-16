@@ -62,6 +62,9 @@ PROTO TT02_2023b [
         yAxis TRUE
         zAxis TRUE
       }
+      Gyro {
+        name "gyro"
+      }
       Emitter {
       }
       Speaker {

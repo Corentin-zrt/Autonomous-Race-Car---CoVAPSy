@@ -64,7 +64,9 @@ class Monde:
         self.x0, self.y0, self.th0 = x0, y0, th0
         self.phases = []
         # erreurs d'odométrie simulées (glissement, étalonnage)
-        self.err_vitesse = 1.02
+        self.err_vitesse = 1 / 1.069
+        self.retard_lidar = 0.08      # comme mesuré dans Webots
+        self.lacet = 0.0
         self.err_braquage = 0.96
         self.v = 0.0
         self.delta = 0.0          # convention Webots : > 0 = droite
@@ -88,7 +90,8 @@ class Monde:
         dd = self.delta_cons - self.delta
         self.delta += np.clip(dd, -4.0 * self.dt, 4.0 * self.dt)
         k = math.tan(-self.delta) / self.L
-        self.th += self.v * k * self.dt
+        self.lacet = self.v * k
+        self.th += self.lacet * self.dt
         self.x += self.v * math.cos(self.th) * self.dt
         self.y += self.v * math.sin(self.th) * self.dt
         self.t += self.dt
@@ -118,10 +121,12 @@ class Monde:
             self._scan = self._lancer_rayons()
 
     def _lancer_rayons(self):
-        lx = self.x + 0.2 * math.cos(self.th)
-        ly = self.y + 0.2 * math.sin(self.th)
+        # pose de la voiture au moment (passé) de la mesure
+        d, th = self.v * self.retard_lidar, self.th - self.lacet * self.retard_lidar
+        lx = self.x - d * math.cos((self.th + th) / 2) + 0.2 * math.cos(th)
+        ly = self.y - d * math.sin((self.th + th) / 2) + 0.2 * math.sin(th)
         r = np.arange(0.1, 12.0, 0.01)
-        a = self.th + self.angles
+        a = th + self.angles
         X = lx + np.cos(a)[:, None] * r[None, :]
         Y = ly + np.sin(a)[:, None] * r[None, :]
         jx = np.clip(((X - self.o[0]) / self.res).astype(int), 0, self.mur.shape[1] - 1)
@@ -162,7 +167,12 @@ def installer_faux_webots(monde, duree, touches, temps_reel=False):
             d = np.array(monde.scan())
             return [Point(r * math.cos(a), r * math.sin(a)) for r, a in zip(d, monde.angles)]
 
+    class Gyro:
+        def enable(self, *_): pass
+        def getValues(self): return [0.0, 0.0, monde.lacet]
+
     class Driver:
+        def getDevice(self, nom): return Gyro() if nom == "gyro" else None
         def getBasicTimeStep(self): return monde.dt * 1000
         def getKeyboard(self): return Keyboard()
         def setSteeringAngle(self, a): monde.delta_cons = a

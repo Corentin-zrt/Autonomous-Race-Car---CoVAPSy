@@ -22,6 +22,7 @@ La pose suivie par le SLAM est celle du lidar ; celle de l'essieu arrière
 
 import math
 import os
+from collections import deque
 
 import numpy as np
 
@@ -79,7 +80,9 @@ class SlamOdometrie(ScanMatchingSLAM):
     * a priori odométrique dans le Gauss-Newton (poids POIDS_ODO) ;
     * mode localisation seule (carte figée)."""
 
-    POIDS_ODO = (20.0, 20.0, 20.0)   # par point : (x, y en 1/m², cap en 1/rad²)
+    # par point : (x, y en 1/m², cap en 1/rad²). Le cap vient du gyroscope, bien
+    # plus fiable que la position : il pèse davantage.
+    POIDS_ODO = (5.0, 5.0, 100.0)
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -187,10 +190,16 @@ class SlamOdometrie(ScanMatchingSLAM):
 class PiloteCircuit:
     def __init__(self, dossier, empattement=0.257, avance_lidar=0.20,
                  braquage_max_deg=20.0, voiture=None, resolution=0.05,
-                 taille_carte=30.0, reutiliser=True):
+                 taille_carte=30.0, reutiliser=True, facteur_roues=1.0,
+                 retard_lidar=0.0):
+        """facteur_roues : vitesse réelle / vitesse mesurée aux roues.
+        retard_lidar : âge des scans (s) quand le contrôleur les reçoit."""
         self.dossier = dossier
         self.L = empattement
         self.avance_lidar = avance_lidar
+        self.facteur_roues = facteur_roues
+        self.retard_lidar = retard_lidar
+        self.deplacements = deque(maxlen=200)    # (ds, dcap, dt) récents
         self.braquage_max = math.radians(braquage_max_deg)
         self.voiture = voiture or tnp.Voiture(empattement=empattement)
         self.slam = SlamOdometrie(resolution=resolution, map_size=taille_carte,
@@ -246,7 +255,8 @@ class PiloteCircuit:
         self.__init__(self.dossier, self.L, self.avance_lidar,
                       math.degrees(self.braquage_max), self.voiture,
                       self.slam.maps[0].res, self.slam.maps[0].n * self.slam.maps[0].res,
-                      reutiliser=False)
+                      reutiliser=False, facteur_roues=self.facteur_roues,
+                      retard_lidar=self.retard_lidar)
         self.message = "nouvelle cartographie"
 
     # ------------------------------------------------------------ géométrie
@@ -255,12 +265,18 @@ class PiloteCircuit:
         return np.array([x - self.avance_lidar * math.cos(th),
                          y - self.avance_lidar * math.sin(th), th])
 
-    def odometrie(self, v, braquage_rad, dt):
-        """Intègre le modèle bicyclette (essieu arrière) entre deux scans."""
+    def odometrie(self, v, braquage_rad, dt, lacet=None):
+        """Intègre le déplacement de l'essieu arrière entre deux scans.
+        lacet : vitesse de rotation du gyroscope (rad/s, > 0 à gauche) ; sans
+        gyroscope, modèle bicyclette (la voiture réelle tourne différemment)."""
         if not (np.isfinite(v) and np.isfinite(braquage_rad)) or dt <= 0:
             return
-        ds = v * dt
-        dth = ds * math.tan(braquage_rad) / self.L
+        ds = v * dt * self.facteur_roues
+        if lacet is not None and np.isfinite(lacet):
+            dth = lacet * dt
+        else:
+            dth = ds * math.tan(braquage_rad) / self.L
+        self.deplacements.append((ds, dth, dt))
         r = self.slam.predire(self.arriere(), ds, dth)
         self.pose = np.array([r[0] + self.avance_lidar * math.cos(r[2]),
                               r[1] + self.avance_lidar * math.sin(r[2]), r[2]])
@@ -268,8 +284,24 @@ class PiloteCircuit:
             self.dist_parcourue += abs(ds)
 
     # ------------------------------------------------------------ scans
+    def _compenser_retard(self, pts):
+        """Ramène un scan vieux de retard_lidar dans le repère actuel du lidar."""
+        reste, ds, dth = self.retard_lidar, 0.0, 0.0
+        for d, a, dt in reversed(self.deplacements):
+            if reste <= 0:
+                break
+            f = min(1.0, reste / dt)
+            ds, dth, reste = ds + f * d, dth + f * a, reste - dt
+        c, s = math.cos(dth), math.sin(dth)
+        # position de l'essieu pendant la mesure, vue depuis le repère actuel
+        px, py = -ds * math.cos(dth / 2), ds * math.sin(dth / 2)
+        x, y = pts[:, 0] + self.avance_lidar, pts[:, 1]
+        return np.stack([c * x + s * y + px - self.avance_lidar,
+                         -s * x + c * y + py], 1)
+
     def nouveau_scan(self, pts_lidar):
         """pts_lidar : (N,2) impacts dans le repère du lidar (x avant, y gauche)."""
+        pts_lidar = self._compenser_retard(pts_lidar)
         maj = self.phase == CARTOGRAPHIE
         self.pose = self.slam.recaler(pts_lidar, self.pose.copy(), maj_carte=maj)
         if self.phase == CARTOGRAPHIE:
