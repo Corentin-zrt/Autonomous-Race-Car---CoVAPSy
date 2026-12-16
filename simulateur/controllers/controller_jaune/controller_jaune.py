@@ -165,13 +165,21 @@ RAYON_LIGNE_M = 0.8              # passage a moins de 0,8 m du depart = tour fin
 AVANCE_LIDAR_M = 0.20            # lidar 20 cm devant l'essieu arriere (proto)
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 
-# Trajectoire : marge aux murs de 20 cm (l'erreur de localisation est de
-# 10-20 cm), acceleration laterale et vitesse limitees pour Webots.
-VOITURE = tnp.Voiture(empattement=0.257, marge=0.20, a_lat_max=3.0, v_max=4.0)
+# Trajectoire : marge aux murs de 25 cm (l'erreur de localisation atteint
+# 0,25 m par endroits). Limites MESUREES dans Webots (runs_claude, run2/run3) :
+# - acceleration laterale : plafond ~1,15 m/s2 en virage (direction en butee),
+#   max ponctuel 1,56 -> 1,0 ;
+# - acceleration / freinage reels atteints : 1,5 / 2,05 m/s2 -> x0,8 ;
+# - direction : butee reelle ~18,5 deg sous 0,7 m/s seulement (~10 deg a
+#   1 m/s, ~5 deg a 1,4 m/s) -> 17 deg en planification, et les epingles plus
+#   serrees se passent a v_braquage_sature.
+VOITURE = tnp.Voiture(empattement=0.257, marge=0.25, v_max=4.0,
+                      a_lat_max=1.0, a_acc_max=1.2, a_frein_max=1.6,
+                      braquage_max_deg=17.0, v_braquage_sature=0.6)
 pilote = PiloteCircuit(DOSSIER, empattement=0.257, avance_lidar=AVANCE_LIDAR_M,
                        braquage_max_deg=maxangle_degre, voiture=VOITURE,
                        reutiliser=REUTILISER_CARTE)
-pilote.facteur_vitesse = 0.7
+pilote.facteur_vitesse = float(os.environ.get("PSC_FACTEUR", "1.0"))
 if pilote.message:
     print("[pilote]", pilote.message)
 
@@ -318,6 +326,8 @@ sur_trajectoire = False
 diag_course = []   # par scan : t, v, braquage, pose estimee (3), pose reelle (3),
                    # score, nb points, phase, tours finis, sur trajectoire
 vraie = None
+derniere_cmd = (float("nan"), float("nan"))   # (v consigne m/s, braquage rad) du suivi
+diag_fin = []      # par pas de simulation, 1500 pas sur la trajectoire
 evitement_jusqua = -1.0
 en_evitement = False
 
@@ -405,7 +415,8 @@ while driver.step() != -1:
                                 pilote.slam.score, len(pts_scan),
                                 ["CARTOGRAPHIE", "CALCUL", "COURSE", "SECOURS"].index(pilote.phase),
                                 tours_finis, float(sur_trajectoire),
-                                driver.getCurrentSpeed() / 3.6, pilote.echelle_v])
+                                driver.getCurrentSpeed() / 3.6, pilote.echelle_v,
+                                derniere_cmd[0], derniere_cmd[1], pilote.i_proche])
             if len(diag_course) % 40 == 0:
                 np.save(os.path.join(DOSSIER, "diag_course.npy"), np.array(diag_course))
         if carte_live is not None:
@@ -458,10 +469,19 @@ while driver.step() != -1:
                 pilote.i_proche = int(np.argmin(np.hypot(
                     *(pilote.traj["xy"] - pilote.arriere()[:2]).T)))
             vitesse_m_s, angle_degre = pilote.commande_course(vitesse_mesuree_m_s)
+            derniere_cmd = (vitesse_m_s, math.radians(angle_degre))
             set_direction_degre(angle_degre)
             set_vitesse_m_s(vitesse_m_s)
         else:   # CARTOGRAPHIE, tours en FTG, ou SECOURS (localisation perdue)
             conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
+
+    # diagnostic fin (chaque pas) : reponse reelle de la direction et de la vitesse
+    if sur_trajectoire and len(diag_fin) < 1500:
+        diag_fin.append([temps_s, derniere_cmd[1], -driver.getSteeringAngle(),
+                         derniere_cmd[0], vitesse_mesuree_m_s,
+                         *(pose_vraie_lidar() if NOEUD_VOITURE is not None else [np.nan] * 3)])
+        if len(diag_fin) == 1500:
+            np.save(os.path.join(DOSSIER, "diag_fin.npy"), np.array(diag_fin))
 
     if pilote.phase != phase_precedente or pilote.message:
         if pilote.message:

@@ -29,6 +29,10 @@ class Voiture:
     a_acc_max: float = 2.5         # m/s^2
     a_frein_max: float = 3.5       # m/s^2
     marge: float = 0.07            # m, marge de sécurité aux murs
+    # Vitesse max là où la courbure dépasse courbure_max (épingles plus serrées
+    # que le braquage) : dans Webots, la direction n'atteint son butée qu'à
+    # basse vitesse (~18,5° sous 0,7 m/s, ~10° à 1 m/s, ~5° à 1,4 m/s).
+    v_braquage_sature: float = 0.6 # m/s
 
     @property
     def courbure_max(self):
@@ -135,20 +139,23 @@ def _lisser_largeur(w, demi=4):
 # --------------------------------------------------------------------------
 # Optimisation (moindres carrés bornés, ADMM)
 # --------------------------------------------------------------------------
-def optimiser_trajectoire(C, N, w_g, w_d, lam=0.0, mu=0.05, iters=2000):
+def optimiser_trajectoire(C, N, w_g, w_d, lam=0.0, mu=0.05, iters=2000,
+                          poids=None):
+    """poids : (n,) pondération de la courbure point par point (None = 1)."""
     n = len(C)
     I = np.eye(n)
     D2 = np.roll(I, 1, 1) - 2 * I + np.roll(I, -1, 1)
     D1 = np.roll(I, -1, 1) - I
+    W2 = np.ones(n) if poids is None else np.asarray(poids, float)
     H = np.zeros((n, n))
     g = np.zeros(n)
-    for D, w in ((D2, 1.0), (D1, lam)):
+    for D, w, Wp in ((D2, 1.0, W2), (D1, lam, np.ones(n))):
         if w == 0:
             continue
         for k in range(2):
             A = D * N[:, k][None, :]
-            H += w * A.T @ A
-            g += w * A.T @ (D @ C[:, k])
+            H += w * A.T @ (Wp[:, None] * A)
+            g += w * A.T @ (Wp * (D @ C[:, k]))
     H += mu * D1.T @ D1
     lo = -np.maximum(w_d, 1e-6)
     hi = np.maximum(w_g, 1e-6)
@@ -178,6 +185,9 @@ def profil_vitesse(k, ds, vc: Voiture, tours=3):
     kk = np.tile(np.abs(k), tours)
     dd = np.tile(ds, tours)
     v = np.minimum(vc.v_max, np.sqrt(vc.a_lat_max / np.maximum(kk, 1e-9)))
+    # épingles plus serrées que le braquage de planification : on passe lentement
+    # pour que la direction atteigne sa butée (et on y arrive déjà lent)
+    v = np.where(kk > vc.courbure_max, np.minimum(v, vc.v_braquage_sature), v)
 
     def a_dispo(vi, ki, a_max):
         r = (vi * vi * ki) / vc.a_lat_max
@@ -221,10 +231,31 @@ def calculer(P, res, origine, chemin_ref, voiture=Voiture(), pas=0.10,
     if np.any(w_g + w_d <= 0.01) and verbeux:
         print("[trajectoire] ATTENTION : piste trop étroite par endroits")
 
+    def optimiser_borne(lam, passes=6):
+        """Courbure minimale, puis repondération (IRLS) des points où la
+        courbure dépasse 0,8 x courbure_max : la ligne élargit les épingles
+        autant que la piste le permet."""
+        poids = np.ones(len(C))
+        kmax = voiture.courbure_max
+        best = None
+        for _ in range(passes):
+            chemin, _ = optimiser_trajectoire(C, N, w_g, w_d, lam, poids=poids)
+            geo = geometrie(chemin, pas)
+            kabs = np.abs(geo[4])
+            if best is None or kabs.max() < best[1]:
+                best = (geo, kabs.max())
+            if kabs.max() <= kmax:
+                break
+            u = np.linspace(0, 1, len(C), endpoint=False)
+            kc = np.interp(u, np.linspace(0, 1, len(kabs), endpoint=False), kabs)
+            poids = poids * np.where(kc > 0.8 * kmax, (kc / (0.8 * kmax)) ** 2, 1.0)
+            poids = np.convolve(np.r_[poids[-5:], poids, poids[:5]],
+                                np.ones(11) / 11, "valid")
+        return best[0]
+
     meilleur = None
     for lam in lambdas:
-        chemin, _ = optimiser_trajectoire(C, N, w_g, w_d, lam)
-        p, s, ds, cap, k = geometrie(chemin, pas)
+        p, s, ds, cap, k = optimiser_borne(lam)
         v, a_long, a_lat, t, T = profil_vitesse(k, ds, voiture)
         ok = np.abs(k).max() <= voiture.courbure_max
         if verbeux:
@@ -237,13 +268,16 @@ def calculer(P, res, origine, chemin_ref, voiture=Voiture(), pas=0.10,
     if meilleur is None:
         # rien ne respecte le braquage : on garde la courbure minimale,
         # le suivi saturera la direction dans les virages les plus serrés
+        # -> ligne la moins courbée trouvée, épingles passées à v_braquage_sature
         lam = 0.0
-        chemin, _ = optimiser_trajectoire(C, N, w_g, w_d, lam)
-        p, s, ds, cap, k = geometrie(chemin, pas)
+        p, s, ds, cap, k = optimiser_borne(lam, passes=10)
         v, a_long, a_lat, t, T = profil_vitesse(k, ds, voiture)
         meilleur = dict(lam=lam, xy=p, s=s, cap=cap, k=k, v=v, a_long=a_long,
                         a_lat=a_lat, t=t, temps_tour=T)
-        print("[trajectoire] ATTENTION : rayon de braquage dépassé quelque part")
+        print(f"[trajectoire] ATTENTION : rayon de braquage dépassé quelque part "
+              f"(R_min {1 / np.abs(k).max():.2f} m < {1 / voiture.courbure_max:.2f} m) : "
+              f"{int(np.sum(np.abs(k) > voiture.courbure_max))} points passés à "
+              f"{voiture.v_braquage_sature:.1f} m/s")
     meilleur["braquage"] = np.arctan(voiture.empattement * meilleur["k"])
     meilleur["centre"] = C
     meilleur["bords"] = (C + w_g[:, None] * N, C - w_d[:, None] * N)

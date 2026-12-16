@@ -212,6 +212,11 @@ class PiloteCircuit:
         self.traj = None
         self.i_proche = 0
         self.facteur_vitesse = 0.8
+        # suivi de trajectoire (commande_course)
+        self.T_ANTICIPATION = 0.20               # s : retard direction + lacet
+        self.T_REPONSE_VITESSE = 0.30            # s : retard de la vitesse
+        self.ecart_lat = 0.0
+        self.cible = None
         self.scans_mauvais = 0
         self.DIST_TOUR_MIN = 8.0
         self.RAYON_RETOUR = 3.0                  # m : zone de recherche de la fermeture
@@ -253,8 +258,16 @@ class PiloteCircuit:
                         "refaire la cartographie)")
 
     def _installer_traj(self, data):
-        self.traj = dict(xy=np.column_stack([data["x_m"], data["y_m"]]),
-                         v=np.asarray(data["v_mps"]), s=np.asarray(data["s_m"]))
+        xy = np.column_stack([data["x_m"], data["y_m"]])
+        try:
+            cap, k = np.asarray(data["cap_rad"]), np.asarray(data["courbure_1pm"])
+        except (KeyError, ValueError, IndexError):
+            t = np.roll(xy, -1, 0) - np.roll(xy, 1, 0)
+            cap = np.arctan2(t[:, 1], t[:, 0])
+            ds = np.hypot(*(np.roll(xy, -1, 0) - xy).T)
+            k = _wrap(np.roll(cap, -1) - cap) / np.maximum(ds, 1e-6)
+        self.traj = dict(xy=xy, v=np.asarray(data["v_mps"]), s=np.asarray(data["s_m"]),
+                         cap=cap, k=k)
         self.i_proche = int(np.argmin(np.hypot(*(self.traj["xy"] - self.arriere()[:2]).T)))
 
     def recommencer_cartographie(self):
@@ -455,7 +468,8 @@ class PiloteCircuit:
                             **{f"L{k}": m.L for k, m in enumerate(self.slam.maps)})
         tnp.sauver_csv(self._f("trajectoire_course.csv"), r, self.voiture)
         self._installer_traj(dict(x_m=r["xy"][:, 0], y_m=r["xy"][:, 1],
-                                  v_mps=r["v"], s_m=r["s"]))
+                                  v_mps=r["v"], s_m=r["s"], cap_rad=r["cap"],
+                                  courbure_1pm=r["k"]))
         print(f"[pilote] trajectoire : {r['s'][-1]:.1f} m, tour théorique "
               f"{r['temps_tour']:.2f} s, v {r['v'].min():.1f}-{r['v'].max():.1f} m/s "
               f"-> carte_slam.png/.yaml, trajectoire_course.csv")
@@ -496,16 +510,42 @@ class PiloteCircuit:
         fen = (self.i_proche + np.arange(-10, 40)) % n
         d = np.hypot(xy[fen, 0] - x, xy[fen, 1] - y)
         self.i_proche = int(fen[np.argmin(d)])
+        i = self.i_proche
         v = max(v_mesuree if np.isfinite(v_mesuree) else 0.0, 0.0)
-        Ld = min(max(0.45, 0.25 + 0.3 * v), 1.6)
-        pas = np.mean(np.diff(self.traj["s"][:10]))
-        j = (self.i_proche + int(round(Ld / pas))) % n
-        dx, dy = xy[j, 0] - x, xy[j, 1] - y
-        alpha = _wrap(math.atan2(dy, dx) - th)
-        delta = math.atan2(2 * self.L * math.sin(alpha), math.hypot(dx, dy))
+        pas = float(np.mean(np.diff(self.traj["s"][:10])))
+        cap_t, k_t = self.traj["cap"], self.traj["k"]
+        # écarts à la trajectoire (essieu arrière) : e > 0 = voiture à gauche,
+        # psi > 0 = voiture tournée vers la gauche de la trajectoire
+        c, s_ = math.cos(cap_t[i]), math.sin(cap_t[i])
+        e = -s_ * (x - xy[i, 0]) + c * (y - xy[i, 1])
+        psi = _wrap(th - cap_t[i])
+        self.ecart_lat = e
+        # 1. anticipation : courbure de la trajectoire un peu en avant
+        #    (retard de la direction + du lacet), moyennée sur ~0,3 m
+        i0 = i + int(round(v * self.T_ANTICIPATION / pas))
+        idx = (i0 + np.arange(0, max(1, int(round(0.3 / pas))) + 1)) % n
+        k_ff = float(np.mean(k_t[idx]))
+        # 2. correction d'écart (loi cinématique essieu arrière, amortissement
+        #    critique sur la distance Ld) : Ld plus courte dans les virages serrés
+        Ld = (0.35 + 0.30 * v) / (1.0 + 0.4 * abs(k_ff))
+        Ld = min(max(Ld, 0.35), 0.9)
+        k_e, k_psi = 1.0 / (Ld * Ld), 2.0 / Ld
+        den = max(0.5, 1.0 - k_ff * e)
+        k_cmd = k_ff * math.cos(psi) / den - k_psi * math.sin(psi) - k_e * e
+        delta = math.atan(self.L * k_cmd)
         delta = max(-self.braquage_max, min(self.braquage_max, delta))
-        # vitesse : profil anticipé de ~0,4 s (temps de réponse de la voiture)
-        k_ant = int(round(max(v, 1.0) * 0.4 / pas))
-        idx = (self.i_proche + np.arange(0, k_ant + 1)) % n
-        v_cons = float(vp[idx].min()) * self.facteur_vitesse
+        j = (i + int(round(Ld / pas))) % n
+        self.cible = (float(xy[j, 0]), float(xy[j, 1]))
+        # 3. vitesse : profil x facteur, avec freinage anticipé qui respecte la
+        #    décélération réelle (a_frein) et le temps de réponse de la vitesse
+        vf = vp * self.facteur_vitesse
+        a_fr = self.voiture.a_frein_max
+        m = int(round(4.0 / pas))
+        idx = (i + np.arange(0, m + 1)) % n
+        d = np.maximum(np.arange(0, m + 1) * pas - v * self.T_REPONSE_VITESSE, 0.0)
+        v_cons = float(np.min(np.sqrt(vf[idx] ** 2 + 2.0 * a_fr * d)))
+        # 4. hors trajectoire : on ralentit pour laisser la direction rattraper
+        if abs(e) > 0.15:
+            v_cons *= max(0.5, 1.0 - 2.0 * (abs(e) - 0.15))
+        v_cons = max(v_cons, 0.3)
         return v_cons, math.degrees(delta)
