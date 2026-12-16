@@ -1,6 +1,7 @@
 # Voiture jaune : SLAM + trajectoire optimale (projet PSC)
 
-Dépendance : **numpy** seulement (matplotlib facultatif, pour `apercu_trajectoire.png`).
+Dépendance : **numpy** seulement (matplotlib facultatif, pour `apercu_trajectoire.png` ; pyzmq,
+pyqtgraph et PyQt6 facultatifs, pour l'interface de télémétrie).
 
 ## Utilisation dans Webots
 1. Lancer la simulation, cliquer sur la vue 3D, appuyer sur **A**.
@@ -29,6 +30,7 @@ Pour voir le résultat avec les outils PSC :
 |---|---|
 | `controller_jaune.py` | Contrôleur : Follow The Gap + TTC d'origine, et les 3 phases ci-dessus |
 | `pilote_circuit.py` | Machine à états, SLAM avec odométrie + fermeture de boucle, pure pursuit |
+| `telemetrie.py` | Métriques de conduite envoyées à l'interface `../psc_telemetry` |
 | `slam2d.py` | Copie de PSC/lidar/slam2d.py (sans modification) |
 | `trajectoire_np.py` | Méthode de PSC/trajectoire/trajectoire_optimale.py, réécrite sans scipy |
 | `carte_io.py` | Sauvegarde des cartes au format PSC (PNG écrit sans dépendance) |

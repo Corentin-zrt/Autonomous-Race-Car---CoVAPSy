@@ -4,7 +4,8 @@ Projet Webots de la course CoVAPSy, avec nos contrôleurs. Ouvrir
 `worlds/Piste_CoVAPSy_2023b.wbt` dans **Webots R2023b**.
 
 Dans Webots, *Tools > Preferences > Python command* doit pointer vers un Python
-où `numpy` (et `pyzmq` pour `psc_bridge`) est installé : `pip install -r ../requirements.txt`.
+où les dépendances sont installées : `pip install -r ../requirements.txt` (`numpy` suffit pour rouler ;
+`pyzmq`, `pyqtgraph` et `PyQt6` servent à l'interface de télémétrie).
 
 ## Contrôleurs (`controllers/`)
 | Dossier | Rôle |
@@ -13,12 +14,45 @@ où `numpy` (et `pyzmq` pour `psc_bridge`) est installé : `pip install -r ../re
 | `controller_violet` | Contrôleur de base fourni (Follow The Gap simple). |
 | `my_controller_c` | Exemple de contrôleur en C (`make` pour compiler ; binaires non versionnés). |
 | `psc_bridge` | Pont Webots → ZeroMQ : publie le lidar et l'IMU de la voiture. |
-| `psc_telemetry` | Dashboard de télémétrie (live, enregistrement, replay) : `python -m psc_telemetry` depuis `controllers/`. |
+| `psc_telemetry` | Interface de télémétrie (direct, enregistrement, replay), ouverte automatiquement par `controller_jaune`. Voir ci-dessous. |
 
 Les fichiers `slam2d.py` et `carte_io.py` de `controller_jaune` sont des copies
 adaptées de [`lidar/`](../lidar) et [`trajectoire/`](../trajectoire) : Webots
 n'importe que les modules du dossier du contrôleur. `trajectoire_np.py` reprend
 la méthode de `trajectoire/trajectoire_optimale.py` sans scipy.
+
+## Interface de télémétrie
+Elle s'ouvre toute seule au lancement de la simulation. Après un reset, la même fenêtre est réutilisée.
+
+* **Conduite** : vitesse et braquage (consigne / réel), carte du SLAM avec la trajectoire optimale,
+  profil de vitesse le long du tour comparé à la vitesse réelle, écart à la trajectoire, temps au tour,
+  distance et temps avant collision, qualité de la localisation, temps de calcul.
+  Le bandeau indique la phase du pilote et l'algorithme qui conduit réellement la voiture.
+* **Capteurs** : lidar brut et IMU (avec `psc_bridge`).
+
+Raccourcis : **R** démarre / arrête l'enregistrement (dans `controllers/runs/`), **Espace** lecture / pause
+en replay. Survoler une courbe affiche ses valeurs.
+
+| Besoin | Commande ou réglage |
+|---|---|
+| Revoir un run | `python -m psc_telemetry --replay runs/run_xxx.npz` depuis `controllers/` |
+| Ne pas ouvrir la fenêtre, garder les données | variable d'environnement `PSC_TELEMETRIE=envoi` |
+| Tout désactiver | `PSC_TELEMETRIE=0` |
+| Essayer l'interface sans Webots | `python test_pilote_2d.py piste_webots.yaml --x0 -1.87 --y0 -1.96 --telemetrie` depuis `controller_jaune/` |
+
+**Ajouter une métrique**, depuis `controller_jaune.py` (elle apparaît dans « Détails » et dans les runs) :
+```python
+telemetrie.metrique("Écart voiture devant (m)", 1.2)
+```
+Pour une grandeur permanente, ajouter une ligne à `CHAMPS_ETAT` dans `psc_telemetry/messages.py` et la
+remplir dans `controller_jaune/telemetrie.py`.
+
+Côté voiture, `telemetrie.py` ne fait que lire le pilote : si l'interface est fermée, ou si la télémétrie
+échoue, la conduite continue à l'identique. Le port 5555 est aussi celui de `psc_bridge` : ne pas
+utiliser les deux en même temps.
+
+Les temps au tour et l'écart à la trajectoire sont calculés avec la position estimée par le SLAM : ils ne
+sont fiables que si la localisation l'est (les points rouges du lidar doivent tomber sur les murs).
 
 ## Protos et mondes
 * `protos/` : voiture TT-02 (`TT02_2023b.proto`), roues, lidar RPLidar A2, carrosseries STL.

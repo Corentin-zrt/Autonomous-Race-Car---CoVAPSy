@@ -1,1 +1,1 @@
-"""PSC CoVAPSy - télémétrie LiDAR + IMU (dashboard PyQtGraph)."""
+"""PSC CoVAPSy - télémétrie : conduite, LiDAR et IMU (dashboard PyQtGraph)."""

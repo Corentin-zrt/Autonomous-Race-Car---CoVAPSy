@@ -5,15 +5,16 @@
 """
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
 import numpy as np
 import zmq
 
-from .messages import Imu, Reset, Scan, decode
+from .messages import Carte, Etat, Imu, Reset, Scan, Trajectoire, decode
 
-HISTORY_S = 10.0  # durée d'historique IMU affichée (utilisée aussi pour le saut en replay)
+HISTORY_S = {"imu": 10.0, "etat": 20.0}  # durée des courbes [s] (aussi relue après un saut en replay)
 MAX_DT = 0.5      # un écart > MAX_DT entre deux mesures IMU n'est pas intégré (yaw)
 
 
@@ -59,34 +60,56 @@ class ReplaySource:
         path = Path(path)
         self.name = path.name
         d = np.load(path, allow_pickle=False)
-        self.scan_t = d["scan_t"].astype(np.float64)
+
+        def lire(cle, defaut):      # les runs enregistrés avant l'onglet Conduite n'ont que scan et imu
+            return d[cle] if cle in d else defaut
+
+        vide = np.zeros(0)
         self.scan_ranges = d["scan_ranges"]
         self.scan_angles = d["scan_angles"].astype(np.float32)
-        self.imu_t = d["imu_t"].astype(np.float64)
         self.imu = d["imu"]
-        starts = [a[0] for a in (self.scan_t, self.imu_t) if a.size]
-        ends = [a[-1] for a in (self.scan_t, self.imu_t) if a.size]
-        if not starts:
+        self.champs = [str(c) for c in lire("etat_champs", vide)]
+        self.etat = lire("etat", np.zeros((0, 0)))
+        self.etat_auto = lire("etat_auto", vide)
+        self.etat_phase = lire("etat_phase", vide)
+        self.etat_conduite = lire("etat_conduite", vide)
+        self.etat_extra = lire("etat_extra", vide)
+        self.traj_info = lire("traj_info", np.zeros((0, 3)))
+        self.traj_pts = lire("traj_pts", np.zeros((0, 5), np.float32))
+        self.traj_deb = np.r_[0, np.cumsum(self.traj_info[:, 0])].astype(int)
+        self.carte_info = lire("carte_info", np.zeros((0, 5)))
+        self.carte_pix = lire("carte_pix", np.zeros(0, np.uint8))
+        self.carte_deb = np.r_[0, np.cumsum(self.carte_info[:, 0] * self.carte_info[:, 1])].astype(int)
+
+        temps = {"traj": lire("traj_t", vide), "carte": lire("carte_t", vide), "imu": d["imu_t"],
+                 "scan": d["scan_t"], "etat": lire("etat_t", vide)}
+        temps = {k: v.astype(np.float64) for k, v in temps.items()}
+        mesures = [temps[k] for k in ("scan", "imu", "etat") if temps[k].size]
+        if not mesures:
             raise ValueError("run vide")
-        self.t0 = float(min(starts))
-        self.duration = float(max(ends)) - self.t0
-        self.scan_t = self.scan_t - self.t0
-        self.imu_t = self.imu_t - self.t0
+        self.t0 = float(min(v[0] for v in mesures))
+        self.duration = float(max(v[-1] for v in mesures)) - self.t0
+        self.t = {k: v - self.t0 for k, v in temps.items()}
+        self._msg = {"traj": self._traj_msg, "carte": self._carte_msg, "imu": self._imu_msg,
+                     "scan": self._scan_msg, "etat": self._etat_msg}
+        self._i = dict.fromkeys(self.t, 0)      # prochain message de chaque flux
 
         # yaw cumulé précalculé (même schéma d'intégration que le dashboard)
-        self._yaw_cum = np.zeros(self.imu_t.size)
-        if self.imu_t.size > 1:
-            dt = np.diff(self.imu_t)
+        imu_t = self.t["imu"]
+        self._yaw_cum = np.zeros(imu_t.size)
+        if imu_t.size > 1:
+            dt = np.diff(imu_t)
             dt = np.where((dt > 0) & (dt < MAX_DT), dt, 0.0)
             self._yaw_cum[1:] = np.cumsum(self.imu[1:, 5] * dt)
 
         self.playing = False
         self.speed = 1.0
         self.position = 0.0
-        self._i_scan = 0
-        self._i_imu = 0
         self._last_wall = time.perf_counter()
         self._pending_seek = 0.0  # force l'état initial au premier poll
+
+    def contient(self, flux):
+        return self.t[flux].size > 0
 
     # --- commandes -----------------------------------------------------------------
     def play(self):
@@ -114,42 +137,59 @@ class ReplaySource:
             self._last_wall = now
         if self.playing:
             self.position = min(self.duration, self.position + (now - self._last_wall) * self.speed)
-            j = np.searchsorted(self.imu_t, self.position, side="right")
-            for k in range(self._i_imu, j):
-                out.append(self._imu_msg(k))
-            self._i_imu = max(self._i_imu, j)
-            j = np.searchsorted(self.scan_t, self.position, side="right")
-            for k in range(self._i_scan, j):
-                out.append(self._scan_msg(k))
-            self._i_scan = max(self._i_scan, j)
+            for flux in self.t:
+                j = self._jusqu_a(flux, self.position)
+                out += [self._msg[flux](k) for k in range(self._i[flux], j)]
+                self._i[flux] = max(self._i[flux], j)
             if self.position >= self.duration:
                 self.playing = False
         self._last_wall = now
         return out
 
+    def _jusqu_a(self, flux, pos):
+        return int(np.searchsorted(self.t[flux], pos, side="right"))
+
     def _do_seek(self, pos):
+        """État complet à l'instant pos : dernière carte, trajectoire et scan, historique des courbes."""
         self.position = pos
-        out = []
-        i_imu = int(np.searchsorted(self.imu_t, pos, side="right"))
-        start = int(np.searchsorted(self.imu_t, pos - HISTORY_S, side="left"))
-        start = min(start, max(i_imu - 1, 0))
-        out.append(Reset(float(self._yaw_cum[start]) if self._yaw_cum.size else 0.0))
-        for k in range(start, i_imu):
-            out.append(self._imu_msg(k))
-        self._i_imu = i_imu
-        i_scan = int(np.searchsorted(self.scan_t, pos, side="right"))
-        if i_scan > 0:
-            out.append(self._scan_msg(i_scan - 1))
-        self._i_scan = i_scan
+        fin = {flux: self._jusqu_a(flux, pos) for flux in self.t}
+        debut = {flux: max(fin[flux] - 1, 0) for flux in self.t}
+        for flux in ("imu", "etat"):
+            i = int(np.searchsorted(self.t[flux], pos - HISTORY_S[flux], side="left"))
+            debut[flux] = min(i, debut[flux])
+        if fin["etat"] and "tour" in self.champs:   # tour en cours et tour précédent en entier
+            tour = self.etat[:fin["etat"], self.champs.index("tour")]
+            if np.isfinite(tour[-1]):
+                debut["etat"] = min(debut["etat"], int(np.argmax(tour >= tour[-1] - 1)))
+        i0 = debut["imu"]
+        out = [Reset(float(self._yaw_cum[i0]) if self._yaw_cum.size else 0.0)]
+        for flux in self.t:
+            out += [self._msg[flux](k) for k in range(debut[flux], fin[flux])]
+            self._i[flux] = fin[flux]
         return out
 
     def _imu_msg(self, k):
         r = self.imu[k]
-        return Imu(float(self.imu_t[k]), 0.0, k, tuple(float(v) for v in r[:3]),
+        return Imu(float(self.t["imu"][k]), 0.0, k, tuple(float(v) for v in r[:3]),
                    tuple(float(v) for v in r[3:]))
 
     def _scan_msg(self, k):
-        return Scan(float(self.scan_t[k]), 0.0, k, self.scan_angles, self.scan_ranges[k])
+        return Scan(float(self.t["scan"][k]), 0.0, k, self.scan_angles, self.scan_ranges[k])
+
+    def _etat_msg(self, k):
+        extra = {n: float("nan") if v is None else v for n, v in json.loads(str(self.etat_extra[k])).items()}
+        return Etat(float(self.t["etat"][k]), 0.0, k, bool(self.etat_auto[k]), str(self.etat_phase[k]),
+                    str(self.etat_conduite[k]), dict(zip(self.champs, self.etat[k].tolist())), extra)
+
+    def _traj_msg(self, k):
+        _, longueur, temps = self.traj_info[k]
+        return Trajectoire(float(self.t["traj"][k]), 0.0, k, float(longueur), float(temps),
+                           self.traj_pts[self.traj_deb[k]:self.traj_deb[k + 1]])
+
+    def _carte_msg(self, k):
+        h, w, res, ox, oy = self.carte_info[k]
+        img = self.carte_pix[self.carte_deb[k]:self.carte_deb[k + 1]].reshape(int(h), int(w))
+        return Carte(float(self.t["carte"][k]), 0.0, k, float(res), float(ox), float(oy), img)
 
     def close(self):
         pass

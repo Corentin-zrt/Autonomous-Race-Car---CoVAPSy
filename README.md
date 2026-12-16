@@ -33,8 +33,8 @@ pip install -r requirements-dev.txt
 pytest
 ```
 Les tests couvrent le format des cartes (`carte_io`), le SLAM sur un lidar
-simulé (`slam2d`) et le calcul de trajectoire (`generer_circuit`,
-`trajectoire_optimale`).
+simulé (`slam2d`), le calcul de trajectoire (`generer_circuit`,
+`trajectoire_optimale`) et la télémétrie du simulateur (`psc_telemetry`).
 
 ## Format de carte commun
 Les cartes d'occupation (SLAM, circuits générés, simulateur) partagent le même
