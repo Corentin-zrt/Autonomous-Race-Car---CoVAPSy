@@ -17,6 +17,7 @@ from controller import Lidar
 import math
 import os
 import numpy as np
+import trajectoire_np as tnp
 
 from pilote_circuit import (PiloteCircuit, CARTOGRAPHIE, CALCUL, COURSE,
                             SECOURS)
@@ -119,17 +120,22 @@ def follow_the_gap(donnees_lidar):
 # ----------------------------------------------------------------------
 VITESSE_CARTOGRAPHIE_MAX = 1.2   # m/s pendant le tour de cartographie
 TOURS_FTG = 2                    # tours en Follow The Gap avant de suivre la
-                                 # trajectoire optimale (le 1er sert a la carte,
-                                 # qui est recadree puis figee a sa fin)
+                                 # trajectoire optimale. Tour 1 : carte, recadree
+                                 # a la fin ; tours suivants en FTG : la carte se
+                                 # complete ; puis carte figee + trajectoire recalculee
 REUTILISER_CARTE = False         # True : recharge carte + trajectoire d'un run
                                  # precedent (course directe sur la trajectoire)
 RAYON_LIGNE_M = 0.8              # passage a moins de 0,8 m du depart = tour fini
 AVANCE_LIDAR_M = 0.20            # lidar 20 cm devant l'essieu arriere (proto)
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 
+# Trajectoire : marge aux murs de 20 cm (l'erreur de localisation est de
+# 10-20 cm), acceleration laterale et vitesse limitees pour Webots.
+VOITURE = tnp.Voiture(empattement=0.257, marge=0.20, a_lat_max=3.0, v_max=4.0)
 pilote = PiloteCircuit(DOSSIER, empattement=0.257, avance_lidar=AVANCE_LIDAR_M,
-                       braquage_max_deg=maxangle_degre,
+                       braquage_max_deg=maxangle_degre, voiture=VOITURE,
                        reutiliser=REUTILISER_CARTE)
+pilote.facteur_vitesse = 0.7
 if pilote.message:
     print("[pilote]", pilote.message)
 
@@ -316,6 +322,11 @@ while driver.step() != -1:
             tours_finis += 1
             journal(f"[pilote] tour {tours_finis} termine")
             if tours_finis == TOURS_FTG:
+                # carte completee pendant les tours en FTG : on la fige et on
+                # recalcule la trajectoire dessus avant de la suivre
+                pilote.carte_continue = False
+                set_vitesse_m_s(0)
+                pilote.calculer_trajectoire()
                 pilote.i_proche = int(np.argmin(np.hypot(
                     *(pilote.traj["xy"] - pilote.arriere()[:2]).T)))
                 journal("[pilote] -> suivi de la trajectoire optimale "
@@ -328,6 +339,8 @@ while driver.step() != -1:
             set_vitesse_m_s(0)
             pilote.calculer_trajectoire()
             tours_finis, loin_du_depart = 1, False
+            # la carte continue de se completer pendant les tours en FTG
+            pilote.carte_continue = TOURS_FTG > 1
             conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
         elif pilote.phase == COURSE and sur_trajectoire:
             vitesse_m_s, angle_degre = pilote.commande_course(vitesse_mesuree_m_s)

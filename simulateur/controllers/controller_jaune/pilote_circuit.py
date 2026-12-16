@@ -213,6 +213,8 @@ class PiloteCircuit:
         self.scans_mauvais = 0
         self.DIST_TOUR_MIN = 8.0
         self.RAYON_RETOUR = 3.0                  # m : zone de recherche de la fermeture
+        self.carte_continue = False              # True : la carte se met encore à jour en COURSE
+        self._essais_reloc = 0
         self._essais_fermeture = 0
         self.DIST_DEPART = 1.5                   # m cartographiés pour la carte de départ
         self.SCORE_MIN = 0.25
@@ -275,7 +277,8 @@ class PiloteCircuit:
     # ------------------------------------------------------------ scans
     def nouveau_scan(self, pts_lidar):
         """pts_lidar : (N,2) impacts dans le repère du lidar (x avant, y gauche)."""
-        maj = self.phase == CARTOGRAPHIE
+        maj = (self.phase == CARTOGRAPHIE
+               or (self.carte_continue and self.phase == COURSE))
         self.pose = self.slam.recaler(pts_lidar, self.pose.copy(), maj_carte=maj)
         if self.phase == CARTOGRAPHIE:
             if len(pts_lidar) >= 20:
@@ -291,6 +294,8 @@ class PiloteCircuit:
                     and self.carte_depart is not None):
                 self._essayer_fermeture(pts_lidar)
         elif self.phase in (COURSE, SECOURS):
+            if self.phase == SECOURS:
+                self._relocaliser(pts_lidar)
             if self.slam.score < self.SCORE_MIN:
                 self.scans_mauvais += 1
             else:
@@ -320,16 +325,7 @@ class PiloteCircuit:
         self._essais_fermeture += 1
         if self._essais_fermeture % 4:
             return
-        grossiere = cartes[-1]
-        meilleur, pose = -1.0, self.pose.copy()
-        for dth in np.radians(np.arange(-20, 21, 5)):
-            for dx in (-0.6, -0.3, 0.0, 0.3, 0.6):
-                for dy in (-0.6, -0.3, 0.0, 0.3, 0.6):
-                    g = self.pose + (dx, dy, dth)
-                    g = self.slam._match(grossiere, pts, g, 4)
-                    sc = float(np.mean(grossiere.interp(self.slam._transform(g, pts))[0]))
-                    if sc > meilleur:
-                        meilleur, pose = sc, g
+        pose = self._recherche_large(cartes, pts, self.pose)
         for lvl in reversed(range(len(cartes))):
             for _ in range(2):
                 pose = self.slam._match(cartes[lvl], pts, pose, 8)
@@ -348,6 +344,40 @@ class PiloteCircuit:
         if score < 0.5 or np.hypot(*(arr[:2] - self.chemin[0])) > 0.5:
             return
         self._fermer_boucle(pose)
+
+    def _recherche_large(self, cartes, pts, centre, dxy=0.6, dth_deg=20):
+        """Recalage multi-départs sur la grille grossière (cap ±dth_deg,
+        position ±dxy) : rattrape une erreur plus grande que le bassin de
+        convergence d'un recalage simple. Renvoie la meilleure pose."""
+        grossiere = cartes[-1]
+        meilleur, pose = -1.0, centre.copy()
+        for dth in np.radians(np.arange(-dth_deg, dth_deg + 1, 5)):
+            for dx in np.linspace(-dxy, dxy, 5):
+                for dy in np.linspace(-dxy, dxy, 5):
+                    g = centre + (dx, dy, dth)
+                    g = self.slam._match(grossiere, pts, g, 4)
+                    sc = float(np.mean(grossiere.interp(self.slam._transform(g, pts))[0]))
+                    if sc > meilleur:
+                        meilleur, pose = sc, g
+        return pose
+
+    def _relocaliser(self, pts):
+        """Localisation perdue : cherche la pose autour de l'odométrie
+        (±0,8 m, ±30°) sur la carte figée, un scan sur 3."""
+        self._essais_reloc += 1
+        if self._essais_reloc % 3 or len(pts) < 20:
+            return
+        cartes = self.slam.lisses()
+        pose = self._recherche_large(cartes, pts, self.pose, dxy=0.8, dth_deg=30)
+        for lvl in reversed(range(len(cartes))):
+            pose = self.slam._match_prior(cartes[lvl], pts, pose, pose, 6)
+        M, _, _ = cartes[0].interp(self.slam._transform(pose, pts))
+        if float(np.mean(M)) > 0.6:
+            pose[2] = _wrap(pose[2])
+            self.pose = pose
+            self.slam.pose = pose.copy()
+            self.slam.prev_pose = pose.copy()
+            self.slam.score = float(np.mean(M))
 
     def _fermer_boucle(self, pose_vraie):
         """Répartit l'erreur de fermeture le long du tour puis reconstruit la carte."""
