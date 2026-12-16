@@ -40,3 +40,13 @@ braquage 19°, a_lat 4 m/s², etc.). Ajuste `a_lat_max` / `facteur_vitesse` si e
 
 Test hors Webots (nécessite matplotlib, et une carte de circuit comme PSC/trajectoire/circuit.yaml) :
 `python test_pilote_2d.py chemin/vers/circuit.yaml --duree 110`
+
+## Carte en temps réel
+
+Au lancement du contrôleur, une fenêtre « Carte SLAM - voiture jaune » s'ouvre
+(`carte_live.py`, processus séparé : la boucle de contrôle n'attend jamais).
+Elle montre la carte du SLAM, la voiture (essieu arrière + cap), le dernier
+scan lidar, le chemin parcouru et, une fois calculée, la trajectoire optimale.
+La carte ne se remplit qu'en mode auto (touche A). Le cadrage suit la voiture ;
+après un zoom à la main, touche F pour revenir au cadrage automatique.
+Pour la désactiver : `PSC_CARTE=0` dans l'environnement. Nécessite matplotlib.

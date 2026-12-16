@@ -20,6 +20,7 @@ import numpy as np
 
 from pilote_circuit import (PiloteCircuit, CARTOGRAPHIE, CALCUL, COURSE,
                             SECOURS)
+from carte_live import CarteLive
 
 driver = Driver()
 
@@ -126,6 +127,11 @@ pilote = PiloteCircuit(DOSSIER, empattement=0.257, avance_lidar=AVANCE_LIDAR_M,
                        reutiliser=REUTILISER_CARTE)
 if pilote.message:
     print("[pilote]", pilote.message)
+
+# Fenetre "carte SLAM en temps reel" (processus separe, ne ralentit pas la
+# boucle). False pour la desactiver, ou PSC_CARTE=0 dans l'environnement.
+AFFICHER_CARTE = os.environ.get("PSC_CARTE", "1") != "0"
+carte_live = CarteLive(periode_s=0.2, periode_carte_s=0.5) if AFFICHER_CARTE else None
 
 N_LIDAR = lidar.getHorizontalResolution()
 # Convention du programme d'origine : rayon k a l'angle -k * 360/N (sens
@@ -270,8 +276,11 @@ while driver.step() != -1:
                          ranges=np.array([d[1] for d in diag_scans]),
                          cloud=np.array([d[2] for d in diag_scans]))
         # SLAM : seulement en mode auto (voiture a l'arret sinon)
+        pts_scan = points_lidar(donnees_lidar_brutes)
         if modeAuto or pilote.phase != CARTOGRAPHIE:
-            pilote.nouveau_scan(points_lidar(donnees_lidar_brutes))
+            pilote.nouveau_scan(pts_scan)
+        if carte_live is not None:
+            carte_live.publier(pilote, pts_scan, temps_s)
 
     if not modeAuto:
         set_direction_degre(0)
