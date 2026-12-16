@@ -79,7 +79,11 @@ class SlamOdometrie(ScanMatchingSLAM):
     * a priori odométrique dans le Gauss-Newton (poids POIDS_ODO) ;
     * mode localisation seule (carte figée)."""
 
-    POIDS_ODO = (20.0, 20.0, 20.0)   # par point : (x, y en 1/m², cap en 1/rad²)
+    # par point : (x, y en 1/m², cap en 1/rad²). Le cap odométrique (modèle
+    # bicyclette sans glissement) est peu fiable dans Webots : poids faible,
+    # c'est le recalage lidar qui fixe le cap. (20 sur le cap -> dérive de
+    # ~50° par tour avec 15 % d'erreur sur le braquage, test_pilote_2d.py)
+    POIDS_ODO = (20.0, 20.0, 0.5)
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -208,6 +212,8 @@ class PiloteCircuit:
         self.facteur_vitesse = 0.8
         self.scans_mauvais = 0
         self.DIST_TOUR_MIN = 8.0
+        self.RAYON_RETOUR = 3.0                  # m : zone de recherche de la fermeture
+        self._essais_fermeture = 0
         self.DIST_DEPART = 1.5                   # m cartographiés pour la carte de départ
         self.SCORE_MIN = 0.25
         self.message = ""
@@ -281,7 +287,7 @@ class PiloteCircuit:
             if self.carte_depart is None and self.dist_parcourue > self.DIST_DEPART:
                 self.carte_depart = [m.L.copy() for m in self.slam.maps]
             if (self.dist_parcourue > self.DIST_TOUR_MIN
-                    and np.hypot(*(p - self.chemin[0])) < 2.0
+                    and np.hypot(*(p - self.chemin[0])) < self.RAYON_RETOUR
                     and self.carte_depart is not None):
                 self._essayer_fermeture(pts_lidar)
         elif self.phase in (COURSE, SECOURS):
@@ -307,7 +313,23 @@ class PiloteCircuit:
             g = GridMap.__new__(GridMap)
             g.res, g.n, g.origin, g.L = m.res, m.n, m.origin, L
             cartes.append(g)
-        pose = self.pose.copy()
+        # La dérive accumulée sur le tour peut dépasser le bassin de
+        # convergence du recalage : on part de plusieurs poses autour de
+        # l'estimée (cap ±20°, position ±0,6 m), sur la grille grossière,
+        # puis on affine la meilleure. Un scan sur 4 seulement (coût).
+        self._essais_fermeture += 1
+        if self._essais_fermeture % 4:
+            return
+        grossiere = cartes[-1]
+        meilleur, pose = -1.0, self.pose.copy()
+        for dth in np.radians(np.arange(-20, 21, 5)):
+            for dx in (-0.6, -0.3, 0.0, 0.3, 0.6):
+                for dy in (-0.6, -0.3, 0.0, 0.3, 0.6):
+                    g = self.pose + (dx, dy, dth)
+                    g = self.slam._match(grossiere, pts, g, 4)
+                    sc = float(np.mean(grossiere.interp(self.slam._transform(g, pts))[0]))
+                    if sc > meilleur:
+                        meilleur, pose = sc, g
         for lvl in reversed(range(len(cartes))):
             for _ in range(2):
                 pose = self.slam._match(cartes[lvl], pts, pose, 8)

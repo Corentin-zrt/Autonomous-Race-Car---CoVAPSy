@@ -21,6 +21,7 @@ import numpy as np
 from pilote_circuit import (PiloteCircuit, CARTOGRAPHIE, CALCUL, COURSE,
                             SECOURS)
 from carte_live import CarteLive
+from lidar_tournant import LidarTournant
 
 driver = Driver()
 
@@ -29,7 +30,9 @@ sensorTimeStep = 4 * basicTimeStep
 
 # Lidar
 lidar = Lidar("RpLidarA2")
-lidar.enable(sensorTimeStep)
+# lu a chaque pas : le lidar "tournant" de Webots met a jour un secteur de
+# ~90 deg par pas, le scan est recompose dans lidar_tournant.py
+lidar.enable(basicTimeStep)
 lidar.enablePointCloud()
 
 # clavier
@@ -138,6 +141,10 @@ N_LIDAR = lidar.getHorizontalResolution()
 # horaire, k = 0 devant). Verifiee au 1er scan avec le nuage de points.
 ANGLES_LIDAR = -np.arange(N_LIDAR) * 2 * np.pi / N_LIDAR
 convention_verifiee = False
+# recomposition des scans (lidar tournant) ; False = ancien comportement
+RECOMPOSER_SCANS = os.environ.get("PSC_RECOMPOSER", "1") != "0"
+lidar_tournant = LidarTournant(N_LIDAR, ANGLES_LIDAR, empattement=0.257,
+                               avance_lidar=AVANCE_LIDAR_M)
 
 
 def points_lidar(brut):
@@ -243,9 +250,12 @@ while driver.step() != -1:
     vitesse_mesuree_m_s = driver.getCurrentSpeed() / 3.6
     pilote.odometrie(vitesse_mesuree_m_s, -driver.getSteeringAngle(),
                      basicTimeStep / 1000.0)
+    lidar_tournant.odometrie(vitesse_mesuree_m_s, -driver.getSteeringAngle(),
+                             basicTimeStep / 1000.0)
 
     # acquisition des donnees du lidar
     donnees_lidar_brutes = lidar.getRangeImage()
+    lidar_tournant.mesure(donnees_lidar_brutes)
     for i in range(360):
         indice_lidar = (-i) % 360
         if (donnees_lidar_brutes[indice_lidar] > 0) and (donnees_lidar_brutes[indice_lidar] < 20):
@@ -276,7 +286,8 @@ while driver.step() != -1:
                          ranges=np.array([d[1] for d in diag_scans]),
                          cloud=np.array([d[2] for d in diag_scans]))
         # SLAM : seulement en mode auto (voiture a l'arret sinon)
-        pts_scan = points_lidar(donnees_lidar_brutes)
+        pts_scan = (lidar_tournant.points() if RECOMPOSER_SCANS
+                    else points_lidar(donnees_lidar_brutes))
         if modeAuto or pilote.phase != CARTOGRAPHIE:
             pilote.nouveau_scan(pts_scan)
         if carte_live is not None:
