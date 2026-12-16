@@ -105,12 +105,12 @@ def follow_the_gap(donnees_lidar):
     gauche). Renvoie (angle_degre, vitesse_m_s) : moyenne des angles ponderee
     par la distance^1.5 (on braque vers la ou c'est le plus degage), vitesse
     proportionnelle a la distance devant."""
-    poids = donnees_lidar ** 1.5
-    somme_poids = np.sum(poids[0:90]) + np.sum(poids[270:359])
+    poids = donnees_lidar ** 2
+    somme_poids = np.sum(donnees_lidar[0:90]) + np.sum(donnees_lidar[270:359])
     if somme_poids <= 0:
         return 0.0, 0.5
     angle_degre = np.sum(ANGLESFTG * poids) / somme_poids
-    vitesse_m_s = max(0.7 * donnees_lidar[0], 0.5)
+    vitesse_m_s = 0.9 * donnees_lidar[0]
     return angle_degre, vitesse_m_s
 
 
@@ -118,10 +118,12 @@ def follow_the_gap(donnees_lidar):
 # Trajectoire optimale (PSC)
 # ----------------------------------------------------------------------
 VITESSE_CARTOGRAPHIE_MAX = 1.2   # m/s pendant le tour de cartographie
-FTG_SEUL = True                  # True : Follow The Gap conduit tout le temps
-                                 # (trajectoire optimale ignoree)
-REUTILISER_CARTE = not FTG_SEUL  # recharge carte + trajectoire d'un run precedent
-                                 # (en FTG seul : nouvelle carte a chaque run)
+TOURS_FTG = 2                    # tours en Follow The Gap avant de suivre la
+                                 # trajectoire optimale (le 1er sert a la carte,
+                                 # qui est recadree puis figee a sa fin)
+REUTILISER_CARTE = False         # True : recharge carte + trajectoire d'un run
+                                 # precedent (course directe sur la trajectoire)
+RAYON_LIGNE_M = 0.8              # passage a moins de 0,8 m du depart = tour fini
 AVANCE_LIDAR_M = 0.20            # lidar 20 cm devant l'essieu arriere (proto)
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 
@@ -219,6 +221,11 @@ print("a : mode auto, n : stop, c : refaire la cartographie, "
 temps_dernier_affichage_s = 0.0
 distance_m = float("inf")
 phase_precedente = None
+tours_finis = 1 if pilote.phase == COURSE else 0   # carte rechargee = deja un tour
+if REUTILISER_CARTE and pilote.phase == COURSE:
+    tours_finis = TOURS_FTG                          # course directe
+loin_du_depart = False
+sur_trajectoire = False
 
 while driver.step() != -1:
     while True:
@@ -291,28 +298,42 @@ while driver.step() != -1:
         if modeAuto or pilote.phase != CARTOGRAPHIE:
             pilote.nouveau_scan(pts_scan)
         if carte_live is not None:
-            carte_live.publier(pilote, pts_scan, temps_s)
+            carte_live.publier(pilote, pts_scan, temps_s,
+                               etiquette=f"tour {tours_finis + 1} "
+                               + ("trajectoire" if sur_trajectoire else "FTG"))
 
     if not modeAuto:
         set_direction_degre(0)
         set_vitesse_m_s(0)
 
-    if modeAuto and FTG_SEUL:
+    # comptage des tours apres la cartographie (passages pres du depart)
+    if pilote.phase == COURSE and pilote.chemin:
+        d_depart = float(np.hypot(*(pilote.arriere()[:2] - pilote.chemin[0])))
+        if d_depart > 2.0:
+            loin_du_depart = True
+        elif loin_du_depart and d_depart < RAYON_LIGNE_M:
+            loin_du_depart = False
+            tours_finis += 1
+            journal(f"[pilote] tour {tours_finis} termine")
+            if tours_finis == TOURS_FTG:
+                pilote.i_proche = int(np.argmin(np.hypot(
+                    *(pilote.traj["xy"] - pilote.arriere()[:2]).T)))
+                journal("[pilote] -> suivi de la trajectoire optimale "
+                        f"(vitesse x{pilote.facteur_vitesse:.1f}, touches P / M)")
+    sur_trajectoire = pilote.traj is not None and tours_finis >= TOURS_FTG
+
+    if modeAuto:
         if pilote.phase == CALCUL:
-            # fin du premier tour : sauvegarde carte SLAM + trajectoire,
-            # puis le Follow The Gap continue de conduire
+            # fin du 1er tour : boucle fermee, carte figee, trajectoire calculee
             set_vitesse_m_s(0)
             pilote.calculer_trajectoire()
-        conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
-    elif modeAuto:
-        if pilote.phase == CALCUL:
-            set_vitesse_m_s(0)
-            pilote.calculer_trajectoire()
-        elif pilote.phase == COURSE:
+            tours_finis, loin_du_depart = 1, False
+            conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
+        elif pilote.phase == COURSE and sur_trajectoire:
             vitesse_m_s, angle_degre = pilote.commande_course(vitesse_mesuree_m_s)
             set_direction_degre(angle_degre)
             set_vitesse_m_s(vitesse_m_s)
-        else:   # CARTOGRAPHIE ou SECOURS (localisation perdue)
+        else:   # CARTOGRAPHIE, tours en FTG, ou SECOURS (localisation perdue)
             conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
 
     if pilote.phase != phase_precedente or pilote.message:
@@ -325,7 +346,8 @@ while driver.step() != -1:
     if modeAuto and temps_s - temps_dernier_affichage_s > 1.0:
         temps_dernier_affichage_s = temps_s
         x, y, th = pilote.arriere()
-        journal(f"[pilote] t={temps_s:6.1f} s  {pilote.phase:<12} x={x:+.2f} y={y:+.2f} "
+        journal(f"[pilote] t={temps_s:6.1f} s  {pilote.phase:<12} tour {tours_finis + 1} "
+              f"{'TRAJ' if sur_trajectoire else 'FTG '} x={x:+.2f} y={y:+.2f} "
               f"cap={math.degrees(th):+.0f}°  v={vitesse_mesuree_m_s:.2f} m/s  "
               f"score={pilote.slam.score:.2f}  ftg(angle,v)={dernier_ftg[0]:+.1f},{dernier_ftg[1]:.2f}"
               f"  front={distance_m:.2f}"

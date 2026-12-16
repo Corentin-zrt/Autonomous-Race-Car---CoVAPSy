@@ -81,7 +81,7 @@ class CarteLive:
                 print("[carte] fenetre fermee : plus d'affichage temps reel")
                 self.actif = False
 
-    def publier(self, pilote, pts_lidar, t):
+    def publier(self, pilote, pts_lidar, t, etiquette=""):
         """A appeler a chaque scan ; n'envoie que toutes les periode_s."""
         if not self.actif or t - self.t_envoi < self.periode_s:
             return
@@ -90,7 +90,7 @@ class CarteLive:
         ar = pilote.arriere()
         tr = pilote.slam.trajectory
         pas = max(1, len(tr) // 3000)
-        msg = dict(t=t, phase=pilote.phase,
+        msg = dict(t=t, phase=(pilote.phase + "  " + etiquette).strip(),
                    lidar=np.array([x, y, th]), arriere=np.array(ar),
                    avance=pilote.avance_lidar,
                    score=float(pilote.slam.score),
