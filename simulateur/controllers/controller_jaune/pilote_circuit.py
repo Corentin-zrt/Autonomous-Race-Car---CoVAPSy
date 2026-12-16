@@ -83,7 +83,9 @@ class SlamOdometrie(ScanMatchingSLAM):
     # bicyclette sans glissement) est peu fiable dans Webots : poids faible,
     # c'est le recalage lidar qui fixe le cap. (20 sur le cap -> dérive de
     # ~50° par tour avec 15 % d'erreur sur le braquage, test_pilote_2d.py)
-    POIDS_ODO = (20.0, 20.0, 0.5)
+    # Position : poids faible aussi (Webots : getCurrentSpeed sous-estime la
+    # vitesse de 7 à 15 %, et le lidar sait mieux recaler).
+    POIDS_ODO = (2.0, 2.0, 0.5)
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -214,6 +216,12 @@ class PiloteCircuit:
         self.DIST_TOUR_MIN = 8.0
         self.RAYON_RETOUR = 3.0                  # m : zone de recherche de la fermeture
         self.carte_continue = False              # True : la carte se met encore à jour en COURSE
+        # étalonnage en ligne de la vitesse odométrique : rapport entre le
+        # déplacement recalé par le lidar et celui prévu par l'odométrie
+        self.echelle_v = 1.0
+        self._etal_odo = 0.0
+        self._etal_corr = 0.0
+        self._ds_scan = 0.0
         self._essais_reloc = 0
         self._essais_fermeture = 0
         self.DIST_DEPART = 1.5                   # m cartographiés pour la carte de départ
@@ -267,6 +275,7 @@ class PiloteCircuit:
         if not (np.isfinite(v) and np.isfinite(braquage_rad)) or dt <= 0:
             return
         ds = v * dt
+        self._ds_scan += ds
         dth = ds * math.tan(braquage_rad) / self.L
         r = self.slam.predire(self.arriere(), ds, dth)
         self.pose = np.array([r[0] + self.avance_lidar * math.cos(r[2]),
@@ -279,7 +288,9 @@ class PiloteCircuit:
         """pts_lidar : (N,2) impacts dans le repère du lidar (x avant, y gauche)."""
         maj = (self.phase == CARTOGRAPHIE
                or (self.carte_continue and self.phase == COURSE))
+        prevue = self.pose.copy()
         self.pose = self.slam.recaler(pts_lidar, self.pose.copy(), maj_carte=maj)
+        self._etalonner(prevue)
         if self.phase == CARTOGRAPHIE:
             if len(pts_lidar) >= 20:
                 self.scans.append((self.pose.copy(), pts_lidar.copy(),
@@ -307,6 +318,22 @@ class PiloteCircuit:
                 self.phase = COURSE
                 self.i_proche = int(np.argmin(np.hypot(*(self.traj["xy"] - self.arriere()[:2]).T)))
                 self.message = "localisation retrouvée"
+
+    def _etalonner(self, prevue):
+        """Corrige l'échelle de la vitesse odométrique : sur ~3 m de
+        recalages réussis, compare l'avance recalée à l'avance prévue."""
+        ds, self._ds_scan = self._ds_scan, 0.0
+        if self.slam.score < 0.55 or ds <= 0.01 or self.phase == SECOURS:
+            return
+        th = prevue[2]
+        corr = ((self.pose[0] - prevue[0]) * math.cos(th)
+                + (self.pose[1] - prevue[1]) * math.sin(th))
+        self._etal_odo += ds
+        self._etal_corr += corr
+        if self._etal_odo > 3.0:
+            r = (self._etal_odo + self._etal_corr) / self._etal_odo
+            self.echelle_v = float(np.clip(self.echelle_v * math.sqrt(max(r, 0.5)), 0.8, 1.3))
+            self._etal_odo = self._etal_corr = 0.0
 
     # ------------------------------------------------------------ boucle
     def _essayer_fermeture(self, pts):

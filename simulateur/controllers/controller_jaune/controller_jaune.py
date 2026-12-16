@@ -13,6 +13,10 @@
 # Voir pilote_circuit.py. Version d'origine : controller_jaune_original_ftg.py.bak
 
 from vehicle import Driver
+try:
+    from vehicle import Car          # Car = Driver + encodeurs de roues
+except ImportError:
+    Car = None
 from controller import Lidar
 import math
 import os
@@ -24,7 +28,7 @@ from pilote_circuit import (PiloteCircuit, CARTOGRAPHIE, CALCUL, COURSE,
 from carte_live import CarteLive
 from lidar_tournant import LidarTournant
 
-driver = Driver()
+driver = Car() if Car is not None else Driver()
 
 # Position reelle (diagnostic) : disponible si la voiture est superviseur
 # (champ supervisor TRUE dans le monde). Repere : celui du SLAM (lidar au
@@ -237,6 +241,36 @@ def obstacle_devant(pts, v):
     return int(np.sum(M < 0.3))
 
 
+_odo = {"enc": None, "v": 0.0}
+
+
+def vitesse_odometrie(dt):
+    """Vitesse (m/s) pour l'odometrie : encodeurs des roues arriere si
+    disponibles, sinon getCurrentSpeed() (qui sous-estime de 7-15 % et renvoie
+    parfois -0,2 / -0,3 m/s en roulant vite). Les sauts impossibles
+    (> 15 m/s^2) sont ignores."""
+    v = None
+    if Car is not None:
+        try:
+            enc = np.array([driver.getWheelEncoder(Car.WHEEL_REAR_RIGHT),
+                            driver.getWheelEncoder(Car.WHEEL_REAR_LEFT)])
+            if np.all(np.isfinite(enc)):
+                if _odo["enc"] is not None:
+                    v = float(np.mean(enc - _odo["enc"])) / dt * driver.getRearWheelRadius()
+                _odo["enc"] = enc
+        except Exception:
+            v = None
+    if v is None or not np.isfinite(v):
+        v = driver.getCurrentSpeed() / 3.6
+    if np.isfinite(v) and v < -0.05 and _odo["v"] > 0.3:
+        v = _odo["v"]          # faux recul pendant que la voiture avance
+    if not np.isfinite(v) or abs(v - _odo["v"]) > 15.0 * dt:
+        v = _odo["v"] + float(np.clip(v - _odo["v"], -15.0 * dt, 15.0 * dt)) \
+            if np.isfinite(v) else _odo["v"]
+    _odo["v"] = v
+    return v
+
+
 def conduite_follow_the_gap(vitesse_max):
     """Follow The Gap simplifie, vitesse plafonnee pendant la cartographie."""
     global dernier_ftg
@@ -314,11 +348,10 @@ while driver.step() != -1:
             print(f"[pilote] facteur de vitesse {pilote.facteur_vitesse:.1f}")
 
     # odometrie (vitesse mesuree + angle de braquage reel ; Webots : > 0 = droite)
-    vitesse_mesuree_m_s = driver.getCurrentSpeed() / 3.6
-    pilote.odometrie(vitesse_mesuree_m_s, -driver.getSteeringAngle(),
-                     basicTimeStep / 1000.0)
-    lidar_tournant.odometrie(vitesse_mesuree_m_s, -driver.getSteeringAngle(),
-                             basicTimeStep / 1000.0)
+    vitesse_mesuree_m_s = vitesse_odometrie(basicTimeStep / 1000.0)
+    v_odo = vitesse_mesuree_m_s * pilote.echelle_v
+    pilote.odometrie(v_odo, -driver.getSteeringAngle(), basicTimeStep / 1000.0)
+    lidar_tournant.odometrie(v_odo, -driver.getSteeringAngle(), basicTimeStep / 1000.0)
 
     # acquisition des donnees du lidar
     donnees_lidar_brutes = lidar.getRangeImage()
@@ -371,7 +404,8 @@ while driver.step() != -1:
                                 *(vraie if vraie is not None else [np.nan] * 3),
                                 pilote.slam.score, len(pts_scan),
                                 ["CARTOGRAPHIE", "CALCUL", "COURSE", "SECOURS"].index(pilote.phase),
-                                tours_finis, float(sur_trajectoire)])
+                                tours_finis, float(sur_trajectoire),
+                                driver.getCurrentSpeed() / 3.6, pilote.echelle_v])
             if len(diag_course) % 40 == 0:
                 np.save(os.path.join(DOSSIER, "diag_course.npy"), np.array(diag_course))
         if carte_live is not None:
@@ -444,7 +478,7 @@ while driver.step() != -1:
               f"{'TRAJ' if sur_trajectoire else 'FTG '} x={x:+.2f} y={y:+.2f} "
               f"cap={math.degrees(th):+.0f}°  v={vitesse_mesuree_m_s:.2f} m/s  "
               f"score={pilote.slam.score:.2f}  ftg(angle,v)={dernier_ftg[0]:+.1f},{dernier_ftg[1]:.2f}"
-              f"  front={distance_m:.2f}"
+              f"  front={distance_m:.2f}  echelle_v={pilote.echelle_v:.2f}"
               + (f"  ERREUR={math.hypot(*(pilote.pose[:2] - vj[:2])):.2f} m "
                  f"{math.degrees((pilote.pose[2] - vj[2] + math.pi) % (2 * math.pi) - math.pi):+.0f}°"
                  if vj is not None else "")
