@@ -2291,5 +2291,6 @@ TT02_2023b {
   rotation -4.0260293478757807e-05 0.001523919753160026 -0.9999988380231724 -0.06883530717958664
   name "TT02_jaune_python"
   controller "controller_jaune"
+  supervisor TRUE
   color 0.69 0.7 0.2
 }

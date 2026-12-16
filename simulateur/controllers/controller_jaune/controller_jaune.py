@@ -26,6 +26,36 @@ from lidar_tournant import LidarTournant
 
 driver = Driver()
 
+# Position reelle (diagnostic) : disponible si la voiture est superviseur
+# (champ supervisor TRUE dans le monde). Repere : celui du SLAM (lidar au
+# depart = origine, cap 0), pour comparer a la pose estimee.
+try:
+    NOEUD_VOITURE = driver.getSelf()
+except Exception:
+    NOEUD_VOITURE = None
+_ref_vraie = None
+
+
+def pose_vraie_lidar():
+    """Pose reelle du lidar dans le repere du SLAM, ou None."""
+    global _ref_vraie
+    if NOEUD_VOITURE is None:
+        return None
+    try:
+        p = NOEUD_VOITURE.getPosition()
+        R = NOEUD_VOITURE.getOrientation()
+    except Exception:
+        return None
+    th = math.atan2(R[3], R[0])
+    x, y = p[0] + 0.20 * math.cos(th), p[1] + 0.20 * math.sin(th)
+    if _ref_vraie is None:
+        _ref_vraie = (x, y, th)
+    x0, y0, th0 = _ref_vraie
+    c, s = math.cos(th0), math.sin(th0)
+    dx, dy = x - x0, y - y0
+    return np.array([c * dx + s * dy, -s * dx + c * dy,
+                     (th - th0 + math.pi) % (2 * math.pi) - math.pi])
+
 basicTimeStep = int(driver.getBasicTimeStep())
 sensorTimeStep = 4 * basicTimeStep
 
@@ -232,6 +262,9 @@ if REUTILISER_CARTE and pilote.phase == COURSE:
     tours_finis = TOURS_FTG                          # course directe
 loin_du_depart = False
 sur_trajectoire = False
+diag_course = []   # par scan : t, v, braquage, pose estimee (3), pose reelle (3),
+                   # score, nb points, phase, tours finis, sur trajectoire
+vraie = None
 
 while driver.step() != -1:
     while True:
@@ -301,10 +334,20 @@ while driver.step() != -1:
         # SLAM : seulement en mode auto (voiture a l'arret sinon)
         pts_scan = (lidar_tournant.points() if RECOMPOSER_SCANS
                     else points_lidar(donnees_lidar_brutes))
+        vraie = pose_vraie_lidar()
         if modeAuto or pilote.phase != CARTOGRAPHIE:
             pilote.nouveau_scan(pts_scan)
+        if modeAuto:
+            diag_course.append([temps_s, vitesse_mesuree_m_s,
+                                -driver.getSteeringAngle(), *pilote.pose,
+                                *(vraie if vraie is not None else [np.nan] * 3),
+                                pilote.slam.score, len(pts_scan),
+                                ["CARTOGRAPHIE", "CALCUL", "COURSE", "SECOURS"].index(pilote.phase),
+                                tours_finis, float(sur_trajectoire)])
+            if len(diag_course) % 40 == 0:
+                np.save(os.path.join(DOSSIER, "diag_course.npy"), np.array(diag_course))
         if carte_live is not None:
-            carte_live.publier(pilote, pts_scan, temps_s,
+            carte_live.publier(pilote, pts_scan, temps_s, verite=vraie,
                                etiquette=f"tour {tours_finis + 1} "
                                + ("trajectoire" if sur_trajectoire else "FTG"))
 
@@ -359,10 +402,14 @@ while driver.step() != -1:
     if modeAuto and temps_s - temps_dernier_affichage_s > 1.0:
         temps_dernier_affichage_s = temps_s
         x, y, th = pilote.arriere()
+        vj = pose_vraie_lidar()
         journal(f"[pilote] t={temps_s:6.1f} s  {pilote.phase:<12} tour {tours_finis + 1} "
               f"{'TRAJ' if sur_trajectoire else 'FTG '} x={x:+.2f} y={y:+.2f} "
               f"cap={math.degrees(th):+.0f}°  v={vitesse_mesuree_m_s:.2f} m/s  "
               f"score={pilote.slam.score:.2f}  ftg(angle,v)={dernier_ftg[0]:+.1f},{dernier_ftg[1]:.2f}"
               f"  front={distance_m:.2f}"
+              + (f"  ERREUR={math.hypot(*(pilote.pose[:2] - vj[:2])):.2f} m "
+                 f"{math.degrees((pilote.pose[2] - vj[2] + math.pi) % (2 * math.pi) - math.pi):+.0f}°"
+                 if vj is not None else "")
               + (f"  parcouru={pilote.dist_parcourue:.1f} m"
                  if pilote.phase == CARTOGRAPHIE else ""))

@@ -81,7 +81,7 @@ class CarteLive:
                 print("[carte] fenetre fermee : plus d'affichage temps reel")
                 self.actif = False
 
-    def publier(self, pilote, pts_lidar, t, etiquette=""):
+    def publier(self, pilote, pts_lidar, t, etiquette="", verite=None):
         """A appeler a chaque scan ; n'envoie que toutes les periode_s."""
         if not self.actif or t - self.t_envoi < self.periode_s:
             return
@@ -96,6 +96,10 @@ class CarteLive:
                    score=float(pilote.slam.score),
                    chemin=np.array(tr[::pas] + [tr[-1]]) if tr else None,
                    dist=float(pilote.dist_parcourue))
+        if verite is not None:
+            xv, yv, tv = verite
+            msg["verite"] = np.array([xv - pilote.avance_lidar * math.cos(tv),
+                                      yv - pilote.avance_lidar * math.sin(tv), tv])
         if pts_lidar is not None and len(pts_lidar):
             c, s = math.cos(th), math.sin(th)
             msg["scan"] = np.column_stack(
@@ -139,6 +143,9 @@ def _fenetre(port, cle):
     voiture = Polygon(np.zeros((5, 2)), closed=True, fc="#f2c200", ec="k",
                       lw=1.2, zorder=5, label="voiture")
     ax.add_patch(voiture)
+    reelle = Polygon(np.zeros((5, 2)), closed=True, fc="none", ec="#2ca02c",
+                     lw=1.5, ls="--", zorder=6, label="position réelle (Webots)")
+    ax.add_patch(reelle)
     ax.set_aspect("equal")
     ax.set_xlabel("x (m)")
     ax.set_ylabel("y (m)")
@@ -203,6 +210,10 @@ def _fenetre(port, cle):
         xa, ya, th = msg["arriere"]
         cth, sth = math.cos(th), math.sin(th)
         voiture.set_xy(forme @ np.array([[cth, sth], [-sth, cth]]) + [xa, ya])
+        if "verite" in msg:
+            xv, yv, tv = msg["verite"]
+            cv, sv = math.cos(tv), math.sin(tv)
+            reelle.set_xy(forme @ np.array([[cv, sv], [-sv, cv]]) + [xv, yv])
 
         if suivre[0]:
             pts = [[xa - 1.5, ya - 1.5], [xa + 1.5, ya + 1.5]]
