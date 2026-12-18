@@ -192,11 +192,13 @@ class SlamOdometrie(ScanMatchingSLAM):
 
 class PiloteCircuit:
     def __init__(self, dossier, empattement=0.257, avance_lidar=0.20,
-                 braquage_max_deg=20.0, voiture=None, resolution=0.05,
+                 braquage_max_deg=None, voiture=None, resolution=0.05,
                  taille_carte=30.0, reutiliser=True):
         self.dossier = dossier
         self.L = empattement
         self.avance_lidar = avance_lidar
+        if braquage_max_deg is None:       # butée réelle de la voiture Webots
+            braquage_max_deg = tnp.braquage_max_ackermann_deg()
         self.braquage_max = math.radians(braquage_max_deg)
         self.voiture = voiture or tnp.Voiture(empattement=empattement)
         self.slam = SlamOdometrie(resolution=resolution, map_size=taille_carte,
