@@ -23,7 +23,7 @@ class Voiture:
     """Paramètres TT-02 (voiture du simulateur CoVAPSy)."""
     empattement: float = 0.257     # m (proto TT02_2023b)
     largeur: float = 0.20          # m
-    braquage_max_deg: float = 19.0 # 20° dans le proto/contrôleur, marge 1°
+    braquage_max_deg: float = 17.0 # butée réelle 18,2° (braquage_max_ackermann_deg)
     v_max: float = 6.0             # m/s (maxSpeed contrôleur = 28 km/h = 7,8)
     a_lat_max: float = 4.0         # m/s^2
     a_acc_max: float = 2.5         # m/s^2
@@ -37,6 +37,31 @@ class Voiture:
     @property
     def courbure_max(self):
         return math.tan(math.radians(self.braquage_max_deg)) / self.empattement
+
+
+def braquage_max_ackermann_deg(voie=0.15, empattement=0.257, roue_max_rad=0.35,
+                               marge_deg=0.1):
+    """Plus grand angle « bicyclette » (celui de Driver.setSteeringAngle) que la
+    voiture Webots peut réellement prendre.
+
+    Le Car de Webots braque les deux roues avant en Ackermann : pour un angle
+    delta, la roue intérieure tourne de atan(1 / (cot(delta) - voie / (2 L))),
+    plus que delta. Les moteurs de direction sont bornés à maxSteeringAngle
+    (0,35 rad dans TT02_2023b.proto) : au-delà, Webots écrête la roue et
+    affiche « too big requested position » à chaque pas. On inverse la formule
+    pour que la roue intérieure reste sous la butée (18,26° pour la TT-02).
+    """
+    cot = 1.0 / math.tan(roue_max_rad) + voie / (2.0 * empattement)
+    return math.degrees(math.atan(1.0 / cot)) - marge_deg
+
+
+def angle_roue_interieure(delta, voie=0.15, empattement=0.257):
+    """Angle (rad, >= 0) de la roue avant intérieure pour un braquage delta
+    (rad), formule de wbu_driver_set_steering_angle (Webots R2023b)."""
+    if delta == 0:
+        return 0.0
+    cot = 1.0 / math.tan(abs(delta))
+    return math.atan(1.0 / (cot - voie / (2.0 * empattement)))
 
 
 # --------------------------------------------------------------------------

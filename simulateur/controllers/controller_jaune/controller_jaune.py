@@ -85,7 +85,12 @@ maxSpeed = 28  # km/h
 
 # angle de la direction
 angle = 0
-maxangle_degre = 20
+# Butee reelle : 0,35 rad aux roues (proto), mais en Ackermann la roue
+# interieure braque plus que la consigne. 20 deg donnaient 0,387 rad a la roue
+# interieure : Webots ecretait et affichait "too big requested position" a
+# chaque pas en virage serre. Limite calculee : 18,2 deg (voir trajectoire_np).
+maxangle_degre = tnp.braquage_max_ackermann_deg(voie=0.15, empattement=0.257,
+                                                roue_max_rad=0.35)
 
 # mise a zéro de la vitesse et de la direction
 driver.setSteeringAngle(angle)
@@ -145,7 +150,7 @@ def set_direction_degre(angle_degre):
     elif angle_degre < -maxangle_degre:
         angle_degre = -maxangle_degre
     consigne_direction_degre = angle_degre
-    angle = -angle_degre * 3.14 / 180
+    angle = -math.radians(angle_degre)
     driver.setSteeringAngle(angle)
 
 
@@ -182,9 +187,9 @@ DOSSIER = os.path.dirname(os.path.abspath(__file__))
 # - acceleration laterale : plafond ~1,15 m/s2 en virage (direction en butee),
 #   max ponctuel 1,56 -> 1,0 ;
 # - acceleration / freinage reels atteints : 1,5 / 2,05 m/s2 -> x0,8 ;
-# - direction : butee reelle ~18,5 deg sous 0,7 m/s seulement (~10 deg a
-#   1 m/s, ~5 deg a 1,4 m/s) -> 17 deg en planification, et les epingles plus
-#   serrees se passent a v_braquage_sature.
+# - direction : butee reelle 18,2 deg (Ackermann, maxangle_degre), atteinte
+#   sous 0,7 m/s seulement (~10 deg a 1 m/s, ~5 deg a 1,4 m/s) -> 17 deg en
+#   planification, et les epingles plus serrees se passent a v_braquage_sature.
 VOITURE = tnp.Voiture(empattement=0.257, marge=0.25, v_max=4.0,
                       a_lat_max=1.0, a_acc_max=1.2, a_frein_max=1.6,
                       braquage_max_deg=17.0, v_braquage_sature=0.6)
@@ -301,6 +306,10 @@ def conduite_follow_the_gap(vitesse_max):
     # (dans setCommands(-angle, v), le signe - correspond a la convention
     # Webots, ou un angle de braquage > 0 tourne a droite)
     set_direction_degre(angle_degre)
+    # la direction n'atteint sa butee qu'a basse vitesse (~10 deg a 1 m/s) :
+    # on ralentit des que le virage demande beaucoup de braquage, sinon la
+    # voiture entre trop vite dans les epingles et part large (mur exterieur)
+    vitesse_m_s *= 1.0 - 0.5 * min(abs(angle_degre) / maxangle_degre, 1.0)
     set_vitesse_m_s(min(vitesse_m_s, vitesse_max))
 
 
