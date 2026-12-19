@@ -5,6 +5,7 @@ EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2022b/project
 EXTERNPROTO "../protos/TT02_2023b.proto"
 
 WorldInfo {
+  basicTimeStep 4
 }
 Viewpoint {
   orientation -0.25853582310910267 0.9518443895791585 0.1647770803114861 1.1929890518210902
