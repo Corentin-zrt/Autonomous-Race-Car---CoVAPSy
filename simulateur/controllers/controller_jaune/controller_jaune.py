@@ -66,7 +66,12 @@ def pose_vraie_lidar():
                      (th - th0 + math.pi) % (2 * math.pi) - math.pi])
 
 basicTimeStep = int(driver.getBasicTimeStep())
-sensorTimeStep = 4 * basicTimeStep
+# Le monde tourne a 4 ms (au lieu de 32 ms) : a 32 ms, la direction de la
+# voiture Webots "lachait" en vitesse (roues a ~0 deg a 1,6 m/s pour une
+# consigne de 18 deg, artefact numerique de la liaison pivot). Le SLAM garde
+# sa cadence d'origine : un scan traite toutes les ~128 ms.
+PERIODE_SCAN_MS = 128
+sensorTimeStep = basicTimeStep * max(1, round(PERIODE_SCAN_MS / basicTimeStep))
 
 # Lidar
 lidar = Lidar("RpLidarA2")
@@ -157,10 +162,13 @@ def set_direction_degre(angle_degre):
 def follow_the_gap(donnees_lidar):
     """donnees_lidar : distances en m, indice i = angle +i deg (0 devant, > 0 a
     gauche). Renvoie (angle_degre, vitesse_m_s) : moyenne des angles ponderee
-    par la distance^1.5 (on braque vers la ou c'est le plus degage), vitesse
+    par la distance^2 (on braque vers la ou c'est le plus degage), vitesse
     proportionnelle a la distance devant."""
     poids = donnees_lidar ** 2
-    somme_poids = np.sum(donnees_lidar[0:90]) + np.sum(donnees_lidar[270:359])
+    poids[90:270] = 0.0          # demi-plan avant seulement
+    # vraie moyenne ponderee (avant : somme des distances au denominateur,
+    # gain 2 a 4 fois trop fort, masque par la direction molle du pas 32 ms)
+    somme_poids = np.sum(poids)
     if somme_poids <= 0:
         return 0.0, 0.5
     angle_degre = np.sum(ANGLESFTG * poids) / somme_poids
@@ -182,17 +190,21 @@ RAYON_LIGNE_M = 0.8              # passage a moins de 0,8 m du depart = tour fin
 AVANCE_LIDAR_M = 0.20            # lidar 20 cm devant l'essieu arriere (proto)
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 
-# Trajectoire : marge aux murs de 25 cm (l'erreur de localisation atteint
-# 0,25 m par endroits). Limites MESUREES dans Webots (runs_claude, run2/run3) :
-# - acceleration laterale : plafond ~1,15 m/s2 en virage (direction en butee),
-#   max ponctuel 1,56 -> 1,0 ;
-# - acceleration / freinage reels atteints : 1,5 / 2,05 m/s2 -> x0,8 ;
-# - direction : butee reelle 18,2 deg (Ackermann, maxangle_degre), atteinte
-#   sous 0,7 m/s seulement (~10 deg a 1 m/s, ~5 deg a 1,4 m/s) -> 17 deg en
-#   planification, et les epingles plus serrees se passent a v_braquage_sature.
-VOITURE = tnp.Voiture(empattement=0.257, marge=0.25, v_max=4.0,
-                      a_lat_max=1.0, a_acc_max=1.2, a_frein_max=1.6,
-                      braquage_max_deg=17.0, v_braquage_sature=0.6)
+# Trajectoire. Limites MESUREES dans Webots au pas de 4 ms (banc d'essai :
+# cercles stabilises a braquage et vitesse constants, sol plat) :
+# - direction : la consigne est tenue (18 deg -> 17,8 a 1,2 m/s, 16,8 a 2 m/s) ;
+#   au pas de 32 ms elle lachait (~6 deg a 1,2 m/s, ~0 a 1,6 m/s), d'ou les
+#   anciennes limites (a_lat 1 m/s2) ;
+# - acceleration laterale : 4 a 9 m/s2 atteints -> 5,0 (garde pour le suivi) ;
+# - acceleration ET freinage : plafond 2,78 m/s2 du regulateur de vitesse
+#   Webots (time0To100 = 10 s dans le proto) -> 2,4 ;
+# - braquage de planification 18 deg (butee 18,2) ; epingles plus serrees
+#   passees a 1,2 m/s. Marge aux murs 18 cm (erreur de localisation p95 ~0,2 m,
+#   degagement mini mesure ~10 cm).
+# Temps au tour (Webots, tours stabilises) : 33,5 s avant -> 17,2 s.
+VOITURE = tnp.Voiture(empattement=0.257, marge=0.18, v_max=5.0,
+                      a_lat_max=5.0, a_acc_max=2.4, a_frein_max=2.4,
+                      braquage_max_deg=18.0, v_braquage_sature=1.2)
 pilote = PiloteCircuit(DOSSIER, empattement=0.257, avance_lidar=AVANCE_LIDAR_M,
                        braquage_max_deg=maxangle_degre, voiture=VOITURE,
                        reutiliser=REUTILISER_CARTE)
@@ -213,7 +225,8 @@ convention_verifiee = False
 # recomposition des scans (lidar tournant) ; False = ancien comportement
 RECOMPOSER_SCANS = os.environ.get("PSC_RECOMPOSER", "1") != "0"
 lidar_tournant = LidarTournant(N_LIDAR, ANGLES_LIDAR, empattement=0.257,
-                               avance_lidar=AVANCE_LIDAR_M)
+                               avance_lidar=AVANCE_LIDAR_M,
+                               age_max=max(1, round(256 / basicTimeStep)))  # 256 ms
 
 
 def points_lidar(brut):
