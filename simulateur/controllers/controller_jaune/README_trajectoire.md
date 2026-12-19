@@ -53,10 +53,22 @@ La carte ne se remplit qu'en mode auto (touche A). Le cadrage suit la voiture ;
 après un zoom à la main, touche F pour revenir au cadrage automatique.
 Pour la désactiver : `PSC_CARTE=0` dans l'environnement. Nécessite matplotlib.
 
+## Pas de simulation : 4 ms (et non 32 ms)
+
+Au pas de 32 ms, la direction de la TT-02 Webots « lâchait » avec la vitesse :
+pour 18° demandés, les roues braquaient de ~6° à 1,2 m/s et ~0° à 1,6 m/s
+(artefact numérique de la liaison pivot avec des roues légères qui tournent
+vite, pas un manque d'adhérence). Le monde tourne donc à 4 ms
+(`basicTimeStep 4`). Mesures au banc à 4 ms : braquage tenu (16,8° à 2 m/s),
+accélération latérale 4 à 9 m/s², accélération et freinage plafonnés à
+2,78 m/s² par le régulateur de vitesse Webots. Le SLAM garde un scan toutes les
+~128 ms (`PERIODE_SCAN_MS`). Réglages de `VOITURE` recalés dessus : temps au
+tour 33,5 s -> 17,2 s (tours stabilisés, sans contact avec les murs).
+
 ## Lidar de Webots et dérive du SLAM
 
-Le RpLidarA2 de Webots est un lidar « tournant » : à chaque pas de 32 ms la
-tête tourne de ~138° mais seul un secteur de ~90° est mesuré. L'image de
+Le RpLidarA2 de Webots est un lidar « tournant » : au pas de 32 ms (ancien réglage) la
+tête tournait de ~138° mais seul un secteur de ~90° est mesuré. L'image de
 `getRangeImage()` est donc une mosaïque de secteurs pris à des instants
 différents, déformée quand la voiture roule. `lidar_tournant.py` lit l'image à
 chaque pas, date chaque colonne et replace tous les impacts à l'instant du scan
