@@ -30,12 +30,13 @@ if RACINE not in sys.path:
     sys.path.insert(0, RACINE)
 
 import covapsy.planification.trajectoire_np as tnp
-
-CFG = charger_config()
 from covapsy.config import charger_config, charger_voiture
 from covapsy.pilotage.pilote_circuit import (PiloteCircuit, CARTOGRAPHIE,
                                              CALCUL, COURSE, SECOURS)
 from covapsy.capteurs.lidar_tournant import LidarTournant
+from covapsy.capteurs.scan import points_depuis_polaire
+
+CFG = charger_config()
 from carte_live import CarteLive
 from telemetrie import Telemetrie
 
@@ -241,11 +242,8 @@ lidar_tournant = LidarTournant(N_LIDAR, ANGLES_LIDAR, empattement=0.257,
 def points_lidar(brut):
     """Impacts (N,2) dans le repere lidar (x avant, y gauche), sans la carrosserie."""
     r = np.asarray(brut[:N_LIDAR], dtype=float)
-    ok = np.isfinite(r) & (r > 0.12) & (r < 11.5)
-    pts = np.stack([r[ok] * np.cos(ANGLES_LIDAR[ok]),
-                    r[ok] * np.sin(ANGLES_LIDAR[ok])], 1)
-    carrosserie = (pts[:, 0] > -0.35) & (pts[:, 0] < 0.20) & (np.abs(pts[:, 1]) < 0.13)
-    return pts[~carrosserie]
+    return points_depuis_polaire(ANGLES_LIDAR, r, 0.12, 11.5,
+                                 carrosserie=True)
 
 
 def verifier_convention(brut):

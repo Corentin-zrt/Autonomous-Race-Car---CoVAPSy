@@ -25,50 +25,12 @@ import os
 
 import numpy as np
 
+from ..cartographie.localisation import CarteLisse, Localisateur
 from ..cartographie.slam2d import ScanMatchingSLAM, _wrap
 from ..cartographie.carte_io import sauver_carte
 from ..planification import trajectoire_np as tnp
 
 CARTOGRAPHIE, CALCUL, COURSE, SECOURS = "CARTOGRAPHIE", "CALCUL", "COURSE", "SECOURS"
-
-
-def _flou(a, sigma=1.0):
-    """Flou gaussien séparable (numpy seul)."""
-    h = int(math.ceil(3 * sigma))
-    k = np.exp(-0.5 * (np.arange(-h, h + 1) / sigma) ** 2)
-    k /= k.sum()
-    p = np.pad(a, h)
-    t = sum(k[i] * p[i:i + a.shape[0], :] for i in range(2 * h + 1))
-    return sum(k[i] * t[:, i:i + a.shape[1]] for i in range(2 * h + 1)), k[h]
-
-
-class _CarteLisse:
-    """Champ de vraisemblance lissé d'une GridMap, même interface interp()."""
-
-    def __init__(self, g, sigma=1.0):
-        self.res, self.n, self.origin = g.res, g.n, g.origin
-        occ = np.clip((g.probability() - 0.5) * 2.0, 0.0, 1.0)
-        b, c0 = _flou(occ, sigma)
-        self.M = np.clip(b / c0, 0.0, 1.0)      # un mur continu vaut ~1
-
-    def interp(self, pts):
-        u = (pts[:, 0] - self.origin) / self.res - 0.5
-        v = (pts[:, 1] - self.origin) / self.res - 0.5
-        x0 = np.floor(u).astype(np.int64)
-        y0 = np.floor(v).astype(np.int64)
-        ok = (x0 >= 0) & (y0 >= 0) & (x0 < self.n - 1) & (y0 < self.n - 1)
-        x0 = np.clip(x0, 0, self.n - 2)
-        y0 = np.clip(y0, 0, self.n - 2)
-        fx, fy = u - x0, v - y0
-        m00, m10 = self.M[y0, x0], self.M[y0, x0 + 1]
-        m01, m11 = self.M[y0 + 1, x0], self.M[y0 + 1, x0 + 1]
-        M = (1 - fy) * ((1 - fx) * m00 + fx * m10) + fy * ((1 - fx) * m01 + fx * m11)
-        dMx = ((1 - fy) * (m10 - m00) + fy * (m11 - m01)) / self.res
-        dMy = ((1 - fx) * (m01 - m00) + fx * (m11 - m10)) / self.res
-        M[~ok] = 0.0
-        dMx[~ok] = 0.0
-        dMy[~ok] = 0.0
-        return M, dMx, dMy
 
 
 class SlamOdometrie(ScanMatchingSLAM):
@@ -93,61 +55,21 @@ class SlamOdometrie(ScanMatchingSLAM):
         self.prev_pose = self.pose.copy()
         self.trajectory = [self.pose[:2].copy()]
         self.score = 1.0
+        self.localisateur = Localisateur(self.maps, poids_odo=self.POIDS_ODO,
+                                         max_dxy=0.4, max_dth_deg=20.0,
+                                         score_min=0.20)
         self._lisses = None
 
     def lisses(self):
-        if self._lisses is None:
-            self._lisses = [_CarteLisse(g) for g in self.maps]
-        return self._lisses
+        return self.localisateur.lisse()
 
     def _update_map(self, pose, pts):
         super()._update_map(pose, pts)
-        self._lisses = None
+        if hasattr(self, "localisateur"):
+            self.localisateur.invalider()
 
     def _match_prior(self, gmap, pts, pose, prior, iters):
-        """Levenberg-Marquardt sur  sum (1 - M)^2 + (pose - prior)' W (pose - prior).
-        (Un Gauss-Newton pur oscille dans les directions peu contraintes,
-        ex. le long d'une ligne droite.)"""
-        W = len(pts) * np.diag(self.POIDS_ODO)
-
-        def cout(p):
-            M, dMx, dMy = gmap.interp(self._transform(p, pts))
-            e = prior - p
-            e[2] = _wrap(e[2])
-            return float(np.sum((1 - M) ** 2) + e @ W @ e), M, dMx, dMy, e
-
-        pose = pose.copy()
-        f, M, dMx, dMy, e = cout(pose)
-        mu = None
-        for _ in range(iters):
-            c, s = math.cos(pose[2]), math.sin(pose[2])
-            dth_x = -s * pts[:, 0] - c * pts[:, 1]
-            dth_y = c * pts[:, 0] - s * pts[:, 1]
-            J = np.stack([dMx, dMy, dMx * dth_x + dMy * dth_y], 1)
-            H = J.T @ J + W
-            g = J.T @ (1.0 - M) + W @ e
-            if mu is None:
-                mu = 1e-2 * np.trace(H) / 3 + 1e-6
-            accepte = False
-            for _ in range(6):
-                try:
-                    delta = np.linalg.solve(H + mu * np.diag(np.diag(H) + 1e-6), g)
-                except np.linalg.LinAlgError:
-                    break
-                delta[:2] = np.clip(delta[:2], -0.2, 0.2)
-                delta[2] = np.clip(delta[2], -0.15, 0.15)
-                p2 = pose + delta
-                f2, M2, dMx2, dMy2, e2 = cout(p2)
-                if f2 < f:
-                    pose, f, M, dMx, dMy, e = p2, f2, M2, dMx2, dMy2, e2
-                    mu = max(mu / 3, 1e-9)
-                    accepte = True
-                    break
-                mu *= 4
-            if not accepte or np.all(np.abs(delta) < 1e-4):
-                break
-        pose[2] = _wrap(pose[2])
-        return pose
+        return self.localisateur._match_prior(gmap, pts, pose, prior, iters)
 
     def predire(self, pose, ds, dtheta):
         x, y, th = pose
@@ -158,6 +80,8 @@ class SlamOdometrie(ScanMatchingSLAM):
     def recaler(self, pts, guess, maj_carte=True):
         """Scan matching depuis `guess` ; renvoie la pose (lidar) retenue."""
         if len(pts) < 20:
+            self.dernier_infos = dict(accepte=False, score=0.0,
+                                      raison="trop_peu_de_points")
             return guess
         if self.n_scans == 0:
             self.pose = guess
@@ -165,23 +89,18 @@ class SlamOdometrie(ScanMatchingSLAM):
                 self._update_map(self.pose, pts)
                 self.last_update_pose = self.pose.copy()
             self.n_scans = 1
+            self.dernier_infos = dict(accepte=True, score=1.0, inliers=1.0)
             return self.pose
-        pose = guess.copy()
-        cartes = self.lisses()
-        for lvl in reversed(range(len(cartes))):
-            pose = self._match_prior(cartes[lvl], pts, pose, guess, 6)
-        M, _, _ = cartes[0].interp(self._transform(pose, pts))
-        self.score = float(np.mean(M))
-        # garde-fou : un recalage trop loin de l'odométrie est refusé
-        if (np.hypot(*(pose[:2] - guess[:2])) > 0.4
-                or abs(_wrap(pose[2] - guess[2])) > math.radians(20)):
-            pose = guess
-            self.score = 0.0
+        pose, infos = self.localisateur.recaler(
+            pts, guess, prior=guess, exiger_score=not maj_carte,
+            score_min=0.20)
+        self.dernier_infos = infos
+        self.score = float(infos["score"]) if infos["accepte"] else 0.0
         self.prev_pose = self.pose
         self.pose = pose
         self.trajectory.append(pose[:2].copy())
         self.n_scans += 1
-        if maj_carte:
+        if maj_carte and infos["accepte"]:
             lu = self.last_update_pose
             if (np.hypot(*(pose[:2] - lu[:2])) > self.update_dist
                     or abs(_wrap(pose[2] - lu[2])) > self.update_angle):
@@ -253,6 +172,7 @@ class PiloteCircuit:
                 g.L[:] = d[f"L{k}"]
             else:
                 return
+        self.slam.localisateur.invalider()
         self._installer_traj(data)
         self.slam.n_scans = 1
         self.phase = COURSE
@@ -306,8 +226,9 @@ class PiloteCircuit:
         prevue = self.pose.copy()
         self.pose = self.slam.recaler(pts_lidar, self.pose.copy(), maj_carte=maj)
         self._etalonner(prevue)
+        accepte = bool(self.slam.dernier_infos.get("accepte", True))
         if self.phase == CARTOGRAPHIE:
-            if len(pts_lidar) >= 20:
+            if accepte and len(pts_lidar) >= 20:
                 self.scans.append((self.pose.copy(), pts_lidar.copy(),
                                    self.dist_parcourue))
             p = self.arriere()[:2]
@@ -322,7 +243,8 @@ class PiloteCircuit:
         elif self.phase in (COURSE, SECOURS):
             if self.phase == SECOURS:
                 self._relocaliser(pts_lidar)
-            if self.slam.score < self.SCORE_MIN:
+            accepte = bool(self.slam.dernier_infos.get("accepte", True))
+            if (not accepte) or self.slam.score < self.SCORE_MIN:
                 self.scans_mauvais += 1
             else:
                 self.scans_mauvais = 0
@@ -361,18 +283,17 @@ class PiloteCircuit:
             g.res, g.n, g.origin, g.L = m.res, m.n, m.origin, L
             cartes.append(g)
         # La dérive accumulée sur le tour peut dépasser le bassin de
-        # convergence du recalage : on part de plusieurs poses autour de
-        # l'estimée (cap ±20°, position ±0,6 m), sur la grille grossière,
-        # puis on affine la meilleure. Un scan sur 4 seulement (coût).
+        # convergence du recalage : recherche large sur la carte de départ.
         self._essais_fermeture += 1
         if self._essais_fermeture % 4:
             return
-        pose = self._recherche_large(cartes, pts, self.pose)
-        for lvl in reversed(range(len(cartes))):
+        loc = Localisateur(cartes, poids_odo=self.slam.POIDS_ODO)
+        pose = loc.recherche_large(pts, self.pose, dxy=0.6, dth_deg=20.0)
+        cartes_l = loc.lisse()
+        for lvl in reversed(range(len(cartes_l))):
             for _ in range(2):
-                pose = self.slam._match(cartes[lvl], pts, pose, 8)
-        M, _, _ = cartes[0].interp(self.slam._transform(pose, pts))
-        # seuls les points dans la zone déjà connue au départ comptent
+                pose = loc._match_prior(cartes_l[lvl], pts, pose, pose, 8)
+        M, _, _ = cartes_l[0].interp(self.slam._transform(pose, pts))
         P0 = 1.0 / (1.0 + np.exp(-cartes[0].L))
         connus = np.abs(P0 - 0.5) > 0.05
         w = self.slam._transform(pose, pts)
@@ -388,38 +309,26 @@ class PiloteCircuit:
         self._fermer_boucle(pose)
 
     def _recherche_large(self, cartes, pts, centre, dxy=0.6, dth_deg=20):
-        """Recalage multi-départs sur la grille grossière (cap ±dth_deg,
-        position ±dxy) : rattrape une erreur plus grande que le bassin de
-        convergence d'un recalage simple. Renvoie la meilleure pose."""
-        grossiere = cartes[-1]
-        meilleur, pose = -1.0, centre.copy()
-        for dth in np.radians(np.arange(-dth_deg, dth_deg + 1, 5)):
-            for dx in np.linspace(-dxy, dxy, 5):
-                for dy in np.linspace(-dxy, dxy, 5):
-                    g = centre + (dx, dy, dth)
-                    g = self.slam._match(grossiere, pts, g, 4)
-                    sc = float(np.mean(grossiere.interp(self.slam._transform(g, pts))[0]))
-                    if sc > meilleur:
-                        meilleur, pose = sc, g
-        return pose
+        loc = Localisateur(cartes, poids_odo=self.slam.POIDS_ODO)
+        return loc.recherche_large(pts, centre, dxy=dxy, dth_deg=dth_deg)
 
     def _relocaliser(self, pts):
-        """Localisation perdue : cherche la pose autour de l'odométrie
-        (±0,8 m, ±30°) sur la carte figée, un scan sur 3."""
+        """Localisation perdue : recherche large sur la carte figée."""
         self._essais_reloc += 1
         if self._essais_reloc % 3 or len(pts) < 20:
             return
-        cartes = self.slam.lisses()
-        pose = self._recherche_large(cartes, pts, self.pose, dxy=0.8, dth_deg=30)
-        for lvl in reversed(range(len(cartes))):
-            pose = self.slam._match_prior(cartes[lvl], pts, pose, pose, 6)
-        M, _, _ = cartes[0].interp(self.slam._transform(pose, pts))
-        if float(np.mean(M)) > 0.6:
+        pose, infos = self.slam.localisateur.relocaliser(
+            pts, self.pose, dxy=0.8, dth_deg=30.0)
+        if infos["accepte"]:
             pose[2] = _wrap(pose[2])
             self.pose = pose
             self.slam.pose = pose.copy()
             self.slam.prev_pose = pose.copy()
-            self.slam.score = float(np.mean(M))
+            self.slam.score = float(infos["score"])
+            self.slam.dernier_infos = dict(infos)
+        else:
+            self.slam.score = 0.0
+            self.slam.dernier_infos = dict(infos)
 
     def _fermer_boucle(self, pose_vraie):
         """Répartit l'erreur de fermeture le long du tour puis reconstruit la carte."""

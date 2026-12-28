@@ -26,6 +26,8 @@ Utilisation seule (rejouer un enregistrement fait avec hokuyo_live.py --save) :
 import math
 import numpy as np
 
+from ..capteurs.scan import points_depuis_polaire
+
 
 def _wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
@@ -92,7 +94,8 @@ class GridMap:
 class ScanMatchingSLAM:
     def __init__(self, resolution=0.05, map_size=40.0, levels=3,
                  iterations=(4, 4, 6), min_range=0.1, max_range=30.0,
-                 update_dist=0.10, update_angle=math.radians(3)):
+                 update_dist=0.10, update_angle=math.radians(3),
+                 score_min=0.15, max_dxy=0.5, max_dth_deg=25.0):
         # levels[0] = la plus fine
         self.maps = [GridMap(resolution * 2 ** k, map_size) for k in range(levels)]
         self.iterations = iterations
@@ -103,6 +106,13 @@ class ScanMatchingSLAM:
         self.last_update_pose = None
         self.trajectory = [self.pose[:2].copy()]
         self.n_scans = 0
+        self.score = 1.0
+        self.dernier_score = 1.0
+        self.scans_rejetes = 0
+        self.dernier_infos = {}
+        self.score_min = score_min
+        self.max_dxy = max_dxy
+        self.max_dth = math.radians(max_dth_deg)
 
     # -------------------------------------------------------------------
     @staticmethod
@@ -157,40 +167,87 @@ class ScanMatchingSLAM:
             gmap.update(sensor, hits, free)
 
     # -------------------------------------------------------------------
+    def score_scan(self, pose, pts, gmap=None):
+        """Moyenne et fraction d'inliers du champ d'occupation pour une pose."""
+        gmap = self.maps[0] if gmap is None else gmap
+        if not len(pts):
+            return 0.0, 0.0
+        M, _, _ = gmap.interp(self._transform(pose, pts))
+        return float(np.mean(M)), float(np.mean(M > 0.5))
+
     def process(self, angles, dist_mm):
         """Intègre un scan (angles en rad, distances en mm). Renvoie la pose."""
-        d = dist_mm / 1000.0
-        ok = (d > self.min_range) & (d < self.max_range)
-        a, d = angles[ok], d[ok]
-        pts = np.stack([d * np.cos(a), d * np.sin(a)], 1)   # repère capteur
+        d = np.asarray(dist_mm, float) / 1000.0
+        pts = points_depuis_polaire(angles, d, self.min_range, self.max_range)
         if len(pts) < 20:
+            self.dernier_infos = dict(accepte=False, raison="trop_peu_de_points",
+                                      score=0.0)
             return self.pose
 
         if self.n_scans == 0:
             self._update_map(self.pose, pts)
             self.last_update_pose = self.pose.copy()
             self.n_scans = 1
+            self.score = self.dernier_score = 1.0
+            self.dernier_infos = dict(accepte=True, score=1.0, inliers=1.0)
             return self.pose
 
         # Prédiction à vitesse constante
         vel = self.pose - self.prev_pose
         vel[2] = _wrap(vel[2])
+        ancienne = self.pose.copy()
         guess = self.pose + vel
         # Scan matching grossier -> fin
+        pose = guess.copy()
         for lvl in reversed(range(len(self.maps))):
-            guess = self._match(self.maps[lvl], pts, guess,
-                                self.iterations[min(lvl, len(self.iterations) - 1)])
-        self.prev_pose = self.pose
-        self.pose = guess
+            pose = self._match(self.maps[lvl], pts, pose,
+                               self.iterations[min(lvl, len(self.iterations) - 1)])
+        sc, inl = self.score_scan(pose, pts)
+        dxy = float(np.hypot(*(pose[:2] - guess[:2])))
+        dth = abs(_wrap(pose[2] - guess[2]))
+        accepte = (sc >= self.score_min and dxy <= self.max_dxy
+                   and dth <= self.max_dth)
+        self.dernier_score = sc
+        if accepte:
+            self.score = sc
+            self.prev_pose = self.pose
+            self.pose = pose
+            self.dernier_infos = dict(accepte=True, score=sc, inliers=inl,
+                                      raison="", dxy=dxy, dth=dth)
+            lu = self.last_update_pose
+            if (np.hypot(*(self.pose[:2] - lu[:2])) > self.update_dist
+                    or abs(_wrap(self.pose[2] - lu[2])) > self.update_angle):
+                self._update_map(self.pose, pts)
+                self.last_update_pose = self.pose.copy()
+        else:
+            self.score = 0.0
+            self.scans_rejetes += 1
+            self.pose = ancienne
+            self.dernier_infos = dict(accepte=False, score=sc, inliers=inl,
+                                      raison="score_faible" if sc < self.score_min
+                                      else "deplacement_aberrant",
+                                      dxy=dxy, dth=dth)
         self.trajectory.append(self.pose[:2].copy())
         self.n_scans += 1
-
-        lu = self.last_update_pose
-        if (np.hypot(*(self.pose[:2] - lu[:2])) > self.update_dist
-                or abs(_wrap(self.pose[2] - lu[2])) > self.update_angle):
-            self._update_map(self.pose, pts)
-            self.last_update_pose = self.pose.copy()
         return self.pose
+
+
+def rejouer_scans_csv(path, resolution=0.05, map_size=40.0, **kw):
+    """Rejoue un CSV enregistré par hokuyo_live.py --save, sans interface.
+
+    Renvoie (slam, poses, rejets).
+    """
+    rows = [np.array(l.strip().split(","), dtype=np.float64)
+            for l in open(path, encoding="utf-8") if l.strip()]
+    slam = ScanMatchingSLAM(resolution=resolution, map_size=map_size, **kw)
+    poses = []
+    for row in rows:
+        dist = row[1:]
+        cluster = max(1, round(1080 / max(len(dist) - 1, 1)))
+        steps = np.arange(len(dist)) * cluster
+        ang = (steps - 540) * 2 * math.pi / 1440
+        poses.append(slam.process(ang, dist).copy())
+    return slam, np.asarray(poses), slam.scans_rejetes
 
 
 # --------------------------------------------------------------------------
