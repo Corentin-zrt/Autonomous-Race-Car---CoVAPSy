@@ -36,3 +36,27 @@ def masque_couloir(pts, vitesse_m_s, portee_base=0.5, portee_vitesse=0.8,
     portee = portee_base + portee_vitesse * max(float(vitesse_m_s), 0.0)
     return ((pts[:, 0] > x_min) & (pts[:, 0] < portee)
             & (np.abs(pts[:, 1]) < demi_largeur))
+
+
+class ChienDeGarde:
+    """Watchdog simple : appelle une action d'arrêt si le contrôleur ne le nourrit plus."""
+
+    def __init__(self, delai_s, action_arret, horloge=None):
+        self.delai_s = float(delai_s)
+        self.action_arret = action_arret
+        self.horloge = horloge or __import__("time").monotonic
+        self.dernier = self.horloge()
+        self.arret_declenche = False
+
+    def alimenter(self):
+        self.dernier = self.horloge()
+        self.arret_declenche = False
+
+    def verifier(self):
+        if self.arret_declenche:
+            return False
+        if self.horloge() - self.dernier > self.delai_s:
+            self.arret_declenche = True
+            self.action_arret()
+            return False
+        return True

@@ -11,6 +11,7 @@ dans psc_telemetry/messages.py.
 """
 import json
 import math
+import os
 import time
 
 import numpy as np
@@ -18,7 +19,7 @@ import zmq
 from controller import Robot
 
 # ------------------------------------------------------------------ réglages
-PORT = 5555
+PORT = int(os.environ.get("PSC_PORT", "5555"))
 LIDAR_NAME = "RpLidarA2"         # champ `name` du nœud Lidar (la liste des devices est affichée si introuvable)
 ACCEL_NAME = "accelerometer"     # champ `name` du nœud Accelerometer
 GYRO_NAME = "gyro"               # champ `name` du nœud Gyro (optionnel : absent -> gyro publié à 0)

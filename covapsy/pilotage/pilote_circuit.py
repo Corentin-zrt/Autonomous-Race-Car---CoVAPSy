@@ -34,6 +34,7 @@ from ..planification import trajectoire_np as tnp
 from .machine import (MachineEtats, CARTOGRAPHIE, CALCUL, COURSE, SECOURS,
                       PHASES)
 from .suivi import SuiviTrajectoire
+from .trajectoire_csv import charger_trajectoire_csv
 
 
 class SlamOdometrie(ScanMatchingSLAM):
@@ -179,8 +180,7 @@ class PiloteCircuit:
     def _charger(self):
         try:
             d = np.load(self._f("carte_slam.npz"))
-            data = np.genfromtxt(self._f("trajectoire_course.csv"), delimiter=",",
-                                 names=True, skip_header=1)
+            data = charger_trajectoire_csv(self._f("trajectoire_course.csv"))
         except (OSError, ValueError, KeyError):
             return
         for k, g in enumerate(self.slam.maps):
