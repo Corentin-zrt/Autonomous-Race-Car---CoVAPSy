@@ -1,6 +1,6 @@
 import numpy as np
 
-from carte_io import charger_carte, extent, sauver_carte
+from covapsy.cartographie.carte_io import charger_carte, extent, sauver_carte
 
 
 def test_aller_retour_png_yaml(tmp_path):

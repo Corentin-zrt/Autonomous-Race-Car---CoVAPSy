@@ -91,7 +91,7 @@ def main():
 
     if a.afficher:
         import matplotlib.pyplot as plt
-        from carte_io import extent
+        from ..cartographie.carte_io import extent
         plt.figure(figsize=(8, 8), num="Circuit")
         plt.imshow(P, cmap="gray_r", origin="lower", extent=extent(P, res, orig),
                    vmin=0, vmax=1, interpolation="nearest")

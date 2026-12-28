@@ -1,9 +1,5 @@
-"""Configuration pytest : rend importables les modules des dossiers du projet.
-
-Les scripts de lidar/ et trajectoire/ s'importent entre eux par leur nom
-(ex. `from carte_io import charger_carte`), comme quand on les lance
-directement : on ajoute donc ces dossiers au chemin de recherche.
-"""
+"""Configuration pytest : rend importables le paquet covapsy et les wrappers
+des dossiers lidar/ et trajectoire/ (points d'entrée historiques)."""
 
 import os
 import sys

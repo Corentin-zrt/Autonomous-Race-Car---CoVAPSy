@@ -10,7 +10,7 @@ import pytest
 
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTROLEURS = os.path.join(RACINE, "simulateur", "controllers")
-# à la fin du chemin : slam2d et carte_io doivent rester ceux de lidar/ et trajectoire/
+# les modules covapsy sont importés depuis la racine du dépôt
 sys.path += [CONTROLEURS, os.path.join(CONTROLEURS, "controller_jaune")]
 
 from psc_telemetry import messages as msg  # noqa: E402

@@ -37,7 +37,7 @@ Le noyau partagé (SLAM, cartes, planification, machine à états, lidar tournan
 dans le paquet `covapsy/` à la racine du dépôt. Les paramètres de la TT-02 sont dans
 `config/tt02.yaml` (source de vérité unique, chargée par `covapsy.config`).
 
-Test hors Webots (nécessite matplotlib, et une carte de circuit comme PSC/trajectoire/circuit.yaml) :
+Test hors Webots (nécessite matplotlib, et une carte de circuit comme trajectoire/exemples/circuit.yaml) :
 `python test_pilote_2d.py chemin/vers/circuit.yaml --duree 110`
 
 ## Carte en temps réel

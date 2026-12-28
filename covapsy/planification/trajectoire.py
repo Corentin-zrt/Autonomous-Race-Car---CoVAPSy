@@ -24,8 +24,8 @@ d'occupation (format de carte_io.py / slam2d.py).
    - circuit fermé : on enchaîne plusieurs tours et on garde celui du milieu.
 5. Sortie CSV : s, x, y, cap, courbure, braquage, v, a_long, a_lat, t.
 
-    python trajectoire_optimale.py circuit.yaml
-    python trajectoire_optimale.py circuit.yaml --braquage-max 22 --a-lat-max 6
+    python trajectoire_optimale.py exemples/circuit.yaml
+    python trajectoire_optimale.py exemples/circuit.yaml --braquage-max 22 --a-lat-max 6
 """
 
 import argparse
@@ -72,6 +72,31 @@ def _solution_lsq(C, N, w_g, w_d, lam, mu):
     return res.x
 
 
+def _objectif(C, N, a, lam, mu, D1, D2):
+    """Objectif quadratique de la trajectoire (courbure + longueur + lissage)."""
+    n = len(C)
+    P = C + a[:, None] * N
+    D2P = D2 @ P
+    D1P = D1 @ P
+    D1a = D1 @ a
+    return float((np.sum(D2P * D2P) + lam * np.sum(D1P * D1P)
+                  + mu * np.sum(D1a * D1a)) / n)
+
+
+def _gradient_objectif(C, N, a, lam, mu, D1, D2):
+    """Gradient exact de l'objectif par rapport aux décalages a."""
+    n = len(C)
+    g = np.zeros(n)
+    for k in range(2):
+        ak = a * N[:, k]
+        P = C + a[:, None] * N
+        r2 = D2 @ (D2 @ P[:, k])
+        r1 = D1.T @ (D1 @ P[:, k])
+        g += 2.0 * N[:, k] * (r2 + lam * r1)
+    g += 2.0 * mu * (D1.T @ (D1 @ a))
+    return g / n
+
+
 def optimiser_trajectoire(C, N, w_g, w_d, lam=0.01, mu=0.05, voiture=None,
                           maxiter=80, retour_infos=False):
     """Optimise les décalages latéraux sous contrainte |κ| <= κ_max.
@@ -94,23 +119,10 @@ def optimiser_trajectoire(C, N, w_g, w_d, lam=0.01, mu=0.05, voiture=None,
         return C + a[:, None] * N
 
     def objectif(a):
-        P = chemin(a)
-        D2P = D2 @ P
-        D1P = D1 @ P
-        D1a = D1 @ a
-        return float((np.sum(D2P * D2P) + lam * np.sum(D1P * D1P)
-                      + mu * np.sum(D1a * D1a)) / n)
+        return _objectif(C, N, a, lam, mu, D1, D2)
 
     def gradient(a):
-        P = chemin(a)
-        g = np.zeros(n)
-        for k in range(2):
-            ak = a * N[:, k]
-            r2 = D2 @ (D2 @ ak + D2 @ C[:, k])
-            r1 = D1 @ (D1 @ ak + D1 @ C[:, k])
-            g += 2.0 * N[:, k] * (r2 + lam * r1)
-        g += 2.0 * mu * (D1.T @ (D1 @ a))
-        return g / n
+        return _gradient_objectif(C, N, a, lam, mu, D1, D2)
 
     def contraintes(a):
         k = courbure_arc(chemin(a))
@@ -221,7 +233,7 @@ def profil_vitesse(k, ds, v_car: Voiture, tours=3):
 
 # --------------------------------------------------------------------------
 def verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture,
-                         tol_courbure=1e-4):
+                         tol_courbure=1e-4, C=None, a=None):
     """Contrôles de faisabilité de la trajectoire finale."""
     kmax = voiture.courbure_max
     kmax_obs = float(np.abs(k).max())
@@ -230,6 +242,15 @@ def verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture,
                                       voiture)
     clear_centre = echantillonner_champ(infos["distance_murs"], res,
                                         origine, Pt)
+    d = np.hypot(*np.diff(np.vstack([Pt, Pt[:1]]), axis=0).T)
+    median = float(np.median(d)) if len(d) else 0.0
+    ferme = bool(np.all(np.isfinite(d)) and np.all(d > 1e-6)
+                 and median > 0 and np.max(d) < 2.5 * median)
+    if C is not None and a is not None:
+        facteur = 1.0 - np.asarray(a) * courbure_arc(C)
+        repliement_ok = bool(np.min(facteur) > 0.05)
+    else:
+        repliement_ok = True
     return dict(
         courbure_max=float(kmax),
         courbure_observee=kmax_obs,
@@ -241,7 +262,8 @@ def verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture,
         clearance_centre_min=float(np.min(clear_centre)),
         clearance_ok=bool(clear_car > 0.0),
         orientation_ok=bool(aire_signee(Pt) > 0.0),
-        ferme=True,
+        repliement_ok=repliement_ok,
+        ferme=ferme,
     )
 
 
@@ -259,7 +281,8 @@ def calculer(chemin_carte, voiture=Voiture(), pas=0.10, lam=0.01,
         maxiter=maxiter, retour_infos=True)
     Pt, s, ds, cap, k = geometrie(chemin, pas)
     v, a_long, a_lat, t, T = profil_vitesse(k, ds, voiture)
-    controles = verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture)
+    controles = verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture,
+                                     C=C, a=a)
     controles["optimisation"] = opt
 
     print(f"  contrainte courbure |k| <= {controles['courbure_max']:.3f} 1/m "
@@ -276,7 +299,11 @@ def calculer(chemin_carte, voiture=Voiture(), pas=0.10, lam=0.01,
               f"(piste plus serrée que la voiture ou marge trop grande) ; "
               f"la trajectoire reste utilisable en réduisant la vitesse dans ces zones.")
     if not controles["orientation_ok"]:
-        print("ATTENTION : orientation de la trajectoire inversée ou repliée")
+        print("ATTENTION : orientation de la trajectoire inversée")
+    if not controles["repliement_ok"]:
+        print("ATTENTION : la trajectoire se replie (décalage trop grand dans un virage)")
+    if not controles["ferme"]:
+        print("ATTENTION : interruption ou trou anormal dans la trajectoire")
 
     total = float(s[-1] + ds[-1])
     return dict(

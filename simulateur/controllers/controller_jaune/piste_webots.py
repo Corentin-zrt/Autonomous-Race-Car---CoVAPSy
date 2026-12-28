@@ -122,7 +122,12 @@ def carte(wbt, obj, res=0.02):
 if __name__ == '__main__':
     # écrit piste_webots.png/.yaml (format carte PSC) ; zone libre = celle
     # qui contient le départ de la voiture jaune
-    from carte_io import sauver_carte
+    import os
+    racine = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    import sys
+    if racine not in sys.path:
+        sys.path.insert(0, racine)
+    from covapsy.cartographie.carte_io import sauver_carte
     mur, res, o, out = carte(sys.argv[1], sys.argv[2])
     m = mur.copy()            # épaissit d'une cellule (murs fermés)
     m[1:] |= mur[:-1]; m[:-1] |= mur[1:]; m[:, 1:] |= mur[:, :-1]; m[:, :-1] |= mur[:, 1:]

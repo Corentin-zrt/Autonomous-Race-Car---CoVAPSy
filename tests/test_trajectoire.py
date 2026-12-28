@@ -3,7 +3,8 @@ import os
 import numpy as np
 import pytest
 
-from carte_io import sauver_carte
+from covapsy.cartographie.carte_io import sauver_carte
+from covapsy.planification import trajectoire as tr
 from generer_circuit import generer
 from trajectoire_optimale import Voiture, calculer, sauver_csv
 
@@ -41,6 +42,29 @@ def test_trajectoire_reste_sur_la_piste(resultat):
     assert r["contraintes"]["courbure_ok"]
     assert r["contraintes"]["clearance_ok"]
     assert r["contraintes"]["orientation_ok"]
+    assert r["contraintes"]["repliement_ok"]
+    assert r["contraintes"]["ferme"]
+
+
+def test_gradient_objectif():
+    rng = np.random.default_rng(0)
+    n = 24
+    C = np.column_stack([np.cos(np.linspace(0, 2 * np.pi, n, endpoint=False)),
+                         np.sin(np.linspace(0, 2 * np.pi, n, endpoint=False))])
+    T = np.roll(C, -1, 0) - np.roll(C, 1, 0)
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    N = np.column_stack([-T[:, 1], T[:, 0]])
+    a = rng.normal(0, 0.02, n)
+    D1, D2 = tr._operateurs(n)
+    g = tr._gradient_objectif(C, N, a, 0.03, 0.07, D1, D2)
+    eps = 1e-6
+    g_num = np.zeros(n)
+    for j in range(n):
+        ap = a.copy(); ap[j] += eps
+        am = a.copy(); am[j] -= eps
+        g_num[j] = (tr._objectif(C, N, ap, 0.03, 0.07, D1, D2)
+                    - tr._objectif(C, N, am, 0.03, 0.07, D1, D2)) / (2 * eps)
+    np.testing.assert_allclose(g, g_num, rtol=1e-5, atol=1e-7)
 
 
 def test_piste_webots_planifiable():
@@ -49,6 +73,8 @@ def test_piste_webots_planifiable():
     assert r["contraintes"]["courbure_ok"]
     assert r["contraintes"]["clearance_ok"]
     assert r["contraintes"]["orientation_ok"]
+    assert r["contraintes"]["repliement_ok"]
+    assert r["contraintes"]["ferme"]
     assert np.all(np.isfinite(r["xy"]))
     assert np.abs(r["k"]).max() <= Voiture().courbure_max * (1 + 1e-4)
 

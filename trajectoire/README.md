@@ -5,18 +5,32 @@
 ## Fichiers
 | Fichier | Rôle |
 |---|---|
-| `carte_io.py` | Point d'entrée historique ; implémentation dans `covapsy/cartographie/carte_io.py`. Lecture/écriture des cartes : `carte.png` (noir = mur, blanc = libre, gris = inconnu) + `carte.yaml` (résolution, origine). Même convention que `GridMap` de `slam2d.py` (grille `P[iy, ix]`, iy = 0 en bas, 5 cm/cellule, carte carrée centrée sur l'origine), compatible ROS map_server. `sauver_carte_slam(slam.maps[0], "ma_carte")` sauve une vraie carte du SLAM dans ce format. |
+| `../covapsy/cartographie/carte_io.py` | Lecture/écriture des cartes : `carte.png` (noir = mur, blanc = libre, gris = inconnu) + `carte.yaml` (résolution, origine). Même convention que `GridMap` de `slam2d.py` (grille `P[iy, ix]`, iy = 0 en bas, 5 cm/cellule, carte carrée centrée sur l'origine), compatible ROS map_server. `sauver_carte_slam(slam.maps[0], "ma_carte")` sauve une vraie carte du SLAM dans ce format. |
 | `generer_circuit.py` | Génère un circuit synthétique (≈ 50 m, piste de 1 m, ligne droite, chicane, épingle, S). `--bruit` ajoute des imperfections type SLAM. |
 | `trajectoire_optimale.py` | Carte -> trajectoire + profil de vitesse -> `trajectoire.csv`. |
 | `afficher_trajectoire.py` | Trace la trajectoire colorée par la vitesse sur la carte + vitesse et braquage en fonction de s. |
 | `diagnostic_carte.py` | Affiche la carte, la ligne centrale (squelette), les limites roulables, la clearance et la largeur roulable. |
 
+## Arborescence
+```
+trajectoire/
+├── README.md
+├── trajectoire_optimale.py   # CLI carte -> trajectoire + vitesse
+├── generer_circuit.py        # CLI génération de circuit synthétique
+├── afficher_trajectoire.py   # CLI visualisation trajectoire + vitesse
+├── diagnostic_carte.py       # CLI diagnostic carte / ligne centrale
+└── exemples/
+    ├── circuit.png
+    └── circuit.yaml
+```
+Le code réutilisable est dans `covapsy/` (planification, cartographie, outils).
+
 ## Utilisation
     python generer_circuit.py                         # circuit.png + circuit.yaml
-    python trajectoire_optimale.py circuit.yaml       # trajectoire.csv
-    python afficher_trajectoire.py circuit.yaml trajectoire.csv
-    python afficher_trajectoire.py circuit.yaml trajectoire.csv --png apercu.png
-    python diagnostic_carte.py circuit.yaml --png diagnostic.png
+    python trajectoire_optimale.py exemples/circuit.yaml       # trajectoire.csv
+    python afficher_trajectoire.py exemples/circuit.yaml trajectoire.csv
+    python afficher_trajectoire.py exemples/circuit.yaml trajectoire.csv --png apercu.png
+    python diagnostic_carte.py exemples/circuit.yaml --png diagnostic.png
 
 Les paramètres par défaut de la voiture sont lus dans `config/tt02.yaml` (TT-02 mesurée).
 

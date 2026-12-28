@@ -4,7 +4,7 @@ import os
 
 import numpy as np
 
-from carte_io import charger_carte, sauver_carte
+from covapsy.cartographie.carte_io import charger_carte, sauver_carte
 from covapsy.cartographie.carte import (analyser_carte, clearance_carrosserie,
                                         echantillonner_champ, nettoyer_masque)
 from covapsy.config import Voiture

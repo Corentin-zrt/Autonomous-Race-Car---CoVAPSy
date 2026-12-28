@@ -19,7 +19,7 @@ pour la course [CoVAPSy](https://ajuton-ens.github.io/CourseVoituresAutonomesSac
 | Module | Point d'entrée | Documentation |
 |---|---|---|
 | Lidar + SLAM | `python lidar/hokuyo_live.py` | [lidar/README.md](lidar/README.md) |
-| Trajectoire optimale | `python trajectoire/trajectoire_optimale.py trajectoire/circuit.yaml` | [trajectoire/README.md](trajectoire/README.md) |
+| Trajectoire optimale | `python trajectoire/trajectoire_optimale.py trajectoire/exemples/circuit.yaml` | [trajectoire/README.md](trajectoire/README.md) |
 | Simulation | `simulateur/worlds/Piste_CoVAPSy_2023b.wbt` (Webots) | [simulateur/README.md](simulateur/README.md) |
 
 ## Installation
@@ -41,8 +41,7 @@ simulé (`slam2d`), le calcul de trajectoire (`generer_circuit`,
 ## Format de carte commun
 Les cartes d'occupation (SLAM, circuits générés, simulateur) partagent le même
 format : `carte.png` (noir = obstacle, blanc = libre, gris = inconnu) +
-`carte.yaml` (résolution, origine), compatible ROS `map_server`. Voir
-`covapsy/cartographie/carte_io.py` (point d'entrée historique : `trajectoire/carte_io.py`).
+`carte.yaml` (résolution, origine), compatible ROS `map_server`. Voir `covapsy/cartographie/carte_io.py`.
 
 ## Contribuer
 Travailler sur une branche, puis ouvrir une pull request vers `main`.
