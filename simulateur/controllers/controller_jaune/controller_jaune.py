@@ -35,6 +35,7 @@ from covapsy.pilotage.pilote_circuit import (PiloteCircuit, CARTOGRAPHIE,
                                              CALCUL, COURSE, SECOURS)
 from covapsy.capteurs.lidar_tournant import LidarTournant
 from covapsy.capteurs.scan import points_depuis_polaire
+from covapsy.pilotage.securite import distance_frontale, masque_couloir
 
 CFG = charger_config()
 from carte_live import CarteLive
@@ -130,15 +131,8 @@ ANGLESFTG[270:359] = np.arange(270, 359) - 360
 
 def distance_frontale_m(donnees_lidar_m):
     """Distance robuste dans un secteur de +/- DEMI_ANGLE_FRONTAL_DEGRE."""
-    secteur = (list(donnees_lidar_m[:DEMI_ANGLE_FRONTAL_DEGRE + 1]) +
-               list(donnees_lidar_m[-DEMI_ANGLE_FRONTAL_DEGRE:]))
-    mesures_valides = [d for d in secteur if np.isfinite(d) and 0.1 < d < 12.0]
-    if not mesures_valides:
-        return float("inf")
-
-    # Le percentile 20 ignore mieux les rayons aberrants qu'un minimum brut,
-    # tout en restant sensible a un obstacle frontal relativement etroit.
-    return float(np.percentile(mesures_valides, 20))
+    return distance_frontale(donnees_lidar_m,
+                             demi_angle_deg=DEMI_ANGLE_FRONTAL_DEGRE)
 
 
 # dernieres consignes envoyees (pour la telemetrie) : m/s, degres > 0 a gauche
@@ -274,8 +268,7 @@ def obstacle_devant(pts, v):
     pas des murs de la carte figee (autre voiture, objet deplace...)."""
     if pts is None or not len(pts):
         return 0
-    portee = 0.5 + 0.8 * max(v, 0.0)
-    m = (pts[:, 0] > 0.10) & (pts[:, 0] < portee) & (np.abs(pts[:, 1]) < 0.20)
+    m = masque_couloir(pts, v)
     if not m.any():
         return 0
     x, y, th = pilote.pose
@@ -371,6 +364,7 @@ derniere_cmd = (float("nan"), float("nan"))   # (v consigne m/s, braquage rad) d
 diag_fin = []      # par pas de simulation, 1500 pas sur la trajectoire
 evitement_jusqua = -1.0
 en_evitement = False
+calcul_attente = None   # None | "initial" | "ftg" : contexte du calcul asynchrone
 
 telemetrie = Telemetrie(pilote, basicTimeStep / 1000.0, maxangle_degre)
 
@@ -387,6 +381,19 @@ def envoyer_etat():
 while driver.step() != -1:
     debut_calcul = time.perf_counter()
     conduite = "ARRET"      # algorithme qui commande la voiture a ce pas
+
+    # Finalisation d'un calcul de trajectoire lance en arriere-plan.
+    if calcul_attente is not None and not pilote.calcul_en_cours:
+        if pilote.calcul_pret():
+            if calcul_attente == "initial":
+                tours_finis, loin_du_depart = 1, False
+                pilote.carte_continue = TOURS_FTG > 1
+                journal("[pilote] trajectoire initiale prête")
+            elif calcul_attente == "ftg":
+                pilote.reinitialiser_suivi()
+                journal("[pilote] -> suivi de la trajectoire optimale "
+                        f"(vitesse x{pilote.facteur_vitesse:.1f}, touches P / M)")
+            calcul_attente = None
     while True:
         # recuperation de la touche clavier
         currentKey = keyboard.getKey()
@@ -454,11 +461,10 @@ while driver.step() != -1:
         pts_scan = (lidar_tournant.points() if RECOMPOSER_SCANS
                     else points_lidar(donnees_lidar_brutes))
         vraie = pose_vraie_lidar()
-        if modeAuto or pilote.phase != CARTOGRAPHIE:
+        if ((modeAuto or pilote.phase != CARTOGRAPHIE)
+                and pilote.phase != CALCUL and not pilote.calcul_en_cours):
             pilote.nouveau_scan(pts_scan)
         telemetrie.scan(temps_s, pts_scan, N_LIDAR)
-        if pilote.phase == CALCUL:
-            envoyer_etat()      # la simulation se fige pendant le calcul : prevenir avant
         if sur_trajectoire and pilote.phase == COURSE:
             n_obs = obstacle_devant(pts_scan, vitesse_mesuree_m_s)
             if n_obs >= 4:
@@ -497,26 +503,23 @@ while driver.step() != -1:
             journal(f"[pilote] tour {tours_finis} termine")
             if tours_finis == TOURS_FTG:
                 # carte completee pendant les tours en FTG : on la fige et on
-                # recalcule la trajectoire dessus avant de la suivre
+                # recalcule la trajectoire en arriere-plan
                 pilote.carte_continue = False
                 set_vitesse_m_s(0)
-                pilote.calculer_trajectoire()
-                pilote.i_proche = int(np.argmin(np.hypot(
-                    *(pilote.traj["xy"] - pilote.arriere()[:2]).T)))
-                journal("[pilote] -> suivi de la trajectoire optimale "
-                        f"(vitesse x{pilote.facteur_vitesse:.1f}, touches P / M)")
+                if not pilote.calcul_en_cours and calcul_attente is None:
+                    if pilote.demarrer_calcul():
+                        calcul_attente = "ftg"
+                journal("[pilote] calcul de la trajectoire optimale...")
     sur_trajectoire = pilote.traj is not None and tours_finis >= TOURS_FTG
 
     if modeAuto:
         if pilote.phase == CALCUL:
-            # fin du 1er tour : boucle fermee, carte figee, trajectoire calculee
+            # calcul en arriere-plan : la voiture reste arretee
             set_vitesse_m_s(0)
-            pilote.calculer_trajectoire()
-            tours_finis, loin_du_depart = 1, False
-            # la carte continue de se completer pendant les tours en FTG
-            pilote.carte_continue = TOURS_FTG > 1
-            conduite = "FOLLOW THE GAP"
-            conduite_follow_the_gap(VITESSE_CARTOGRAPHIE_MAX)
+            if calcul_attente is None and not pilote.calcul_en_cours:
+                if pilote.demarrer_calcul():
+                    calcul_attente = "initial"
+            conduite = "CALCUL"
         elif pilote.phase == COURSE and sur_trajectoire and temps_s < evitement_jusqua:
             # obstacle hors carte devant (autre voiture) : Follow The Gap pour
             # le contourner, puis retour sur la trajectoire
@@ -526,8 +529,7 @@ while driver.step() != -1:
         elif pilote.phase == COURSE and sur_trajectoire:
             if en_evitement:
                 en_evitement = False
-                pilote.i_proche = int(np.argmin(np.hypot(
-                    *(pilote.traj["xy"] - pilote.arriere()[:2]).T)))
+                pilote.reinitialiser_suivi()
             conduite = "PURE PURSUIT"   # suivi de la trajectoire (commande_course)
             vitesse_m_s, angle_degre = pilote.commande_course(vitesse_mesuree_m_s)
             derniere_cmd = (vitesse_m_s, math.radians(angle_degre))

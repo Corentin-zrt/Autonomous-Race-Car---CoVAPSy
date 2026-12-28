@@ -22,6 +22,8 @@ La pose suivie par le SLAM est celle du lidar ; celle de l'essieu arrière
 
 import math
 import os
+import threading
+import types
 
 import numpy as np
 
@@ -29,8 +31,9 @@ from ..cartographie.localisation import CarteLisse, Localisateur
 from ..cartographie.slam2d import ScanMatchingSLAM, _wrap
 from ..cartographie.carte_io import sauver_carte
 from ..planification import trajectoire_np as tnp
-
-CARTOGRAPHIE, CALCUL, COURSE, SECOURS = "CARTOGRAPHIE", "CALCUL", "COURSE", "SECOURS"
+from .machine import (MachineEtats, CARTOGRAPHIE, CALCUL, COURSE, SECOURS,
+                      PHASES)
+from .suivi import SuiviTrajectoire
 
 
 class SlamOdometrie(ScanMatchingSLAM):
@@ -126,7 +129,7 @@ class PiloteCircuit:
         self.pose = np.zeros(3)                  # pose lidar courante
         self.chemin = [self.arriere()[:2].copy()]   # essieu arrière, tous les 5 cm
         self.dist_parcourue = 0.0
-        self.phase = CARTOGRAPHIE
+        self.machine = MachineEtats(CARTOGRAPHIE)
         self.scans = []                          # (pose lidar, points, distance)
         self.carte_depart = None                 # copie des grilles après DIST_DEPART
         self.correction_boucle = None
@@ -153,8 +156,21 @@ class PiloteCircuit:
         self.DIST_DEPART = 1.5                   # m cartographiés pour la carte de départ
         self.SCORE_MIN = 0.25
         self.message = ""
+        self.suivi = None
+        self._calcul_thread = None
+        self._calcul_resultat = None
+        self._calcul_erreur = None
         if reutiliser:
             self._charger()
+
+    @property
+    def phase(self):
+        return self.machine.phase
+
+    @phase.setter
+    def phase(self, nouvelle):
+        if not self.machine.transition(nouvelle):
+            self.machine.forcer(nouvelle)
 
     # ------------------------------------------------------------ fichiers
     def _f(self, nom):
@@ -175,7 +191,7 @@ class PiloteCircuit:
         self.slam.localisateur.invalider()
         self._installer_traj(data)
         self.slam.n_scans = 1
-        self.phase = COURSE
+        self.machine.forcer(COURSE)
         self.message = ("carte et trajectoire rechargées (touche C pour "
                         "refaire la cartographie)")
 
@@ -188,9 +204,18 @@ class PiloteCircuit:
             cap = np.arctan2(t[:, 1], t[:, 0])
             ds = np.hypot(*(np.roll(xy, -1, 0) - xy).T)
             k = _wrap(np.roll(cap, -1) - cap) / np.maximum(ds, 1e-6)
-        self.traj = dict(xy=xy, v=np.asarray(data["v_mps"]), s=np.asarray(data["s_m"]),
-                         cap=cap, k=k)
-        self.i_proche = int(np.argmin(np.hypot(*(self.traj["xy"] - self.arriere()[:2]).T)))
+        self.traj = dict(xy=xy, v=np.asarray(data["v_mps"]),
+                         s=np.asarray(data["s_m"]), cap=cap, k=k)
+        self.suivi = SuiviTrajectoire(xy, self.traj["s"], cap, k)
+        self.suivi.reinitialiser(*self.arriere()[:2])
+        self.i_proche = int(self.suivi.i if self.suivi.i is not None else 0)
+
+    def reinitialiser_suivi(self):
+        """Recale la progression sur la trajectoire (après secours/évitement)."""
+        if self.suivi is None:
+            return
+        self.suivi.reinitialiser(*self.arriere()[:2])
+        self.i_proche = int(self.suivi.i if self.suivi.i is not None else 0)
 
     def recommencer_cartographie(self):
         self.__init__(self.dossier, self.L, self.avance_lidar,
@@ -253,7 +278,7 @@ class PiloteCircuit:
                 self.message = "localisation perdue -> Follow The Gap"
             elif self.phase == SECOURS and self.scans_mauvais == 0:
                 self.phase = COURSE
-                self.i_proche = int(np.argmin(np.hypot(*(self.traj["xy"] - self.arriere()[:2]).T)))
+                self.reinitialiser_suivi()
                 self.message = "localisation retrouvée"
 
     def _etalonner(self, prevue):
@@ -367,25 +392,96 @@ class PiloteCircuit:
               f"dy={erreur[1]:+.2f} m dcap={math.degrees(erreur[2]):+.1f}°")
         self.phase = CALCUL
 
-    def calculer_trajectoire(self):
-        g = self.slam.maps[0]
-        P = g.probability()
-        chemin = np.array(self.chemin)
-        print(f"[pilote] tour de cartographie : {self.dist_parcourue:.1f} m, "
-              f"{len(chemin)} points ; calcul de la trajectoire...")
-        r = tnp.calculer(P, g.res, (g.origin, g.origin), chemin, self.voiture)
-        sauver_carte(self._f("carte_slam"), P, g.res, (g.origin, g.origin))
-        np.savez_compressed(self._f("carte_slam.npz"),
-                            **{f"L{k}": m.L for k, m in enumerate(self.slam.maps)})
-        tnp.sauver_csv(self._f("trajectoire_course.csv"), r, self.voiture)
+    def _calculer_et_sauver(self, P, res, origin, chemin, voiture, maps_L,
+                            dossier):
+        """Calcul lourd (utilisable dans un thread) : trajectoire + fichiers."""
+        r = tnp.calculer(P, res, (origin, origin), chemin, voiture)
+        sauver_carte(os.path.join(dossier, "carte_slam"), P, res,
+                     (origin, origin))
+        np.savez_compressed(os.path.join(dossier, "carte_slam.npz"),
+                            **{f"L{k}": L for k, L in enumerate(maps_L)})
+        tnp.sauver_csv(os.path.join(dossier, "trajectoire_course.csv"),
+                       r, voiture)
+        return r
+
+    def _appliquer_resultat_calcul(self, r, P, origin, n_map, res):
         self._installer_traj(dict(x_m=r["xy"][:, 0], y_m=r["xy"][:, 1],
                                   v_mps=r["v"], s_m=r["s"], cap_rad=r["cap"],
                                   courbure_1pm=r["k"]))
         print(f"[pilote] trajectoire : {r['s'][-1]:.1f} m, tour théorique "
               f"{r['temps_tour']:.2f} s, v {r['v'].min():.1f}-{r['v'].max():.1f} m/s "
               f"-> carte_slam.png/.yaml, trajectoire_course.csv")
-        self._apercu(P, g, r)
-        self.phase = COURSE
+        g_infos = types.SimpleNamespace(origin=origin, n=n_map, res=res)
+        self._apercu(P, g_infos, r)
+        self.machine.transition(COURSE, "calcul terminé")
+        self.message = "trajectoire prête"
+
+    def calculer_trajectoire(self):
+        """Version synchrone (tests / scripts) : carte -> trajectoire."""
+        g = self.slam.maps[0]
+        P = g.probability()
+        chemin = np.array(self.chemin)
+        print(f"[pilote] tour de cartographie : {self.dist_parcourue:.1f} m, "
+              f"{len(chemin)} points ; calcul de la trajectoire...")
+        r = self._calculer_et_sauver(
+            P, g.res, g.origin, chemin, self.voiture,
+            [m.L.copy() for m in self.slam.maps], self.dossier)
+        self._appliquer_resultat_calcul(r, P, g.origin, g.n, g.res)
+        return r
+
+    @property
+    def calcul_en_cours(self):
+        return self._calcul_thread is not None and self._calcul_thread.is_alive()
+
+    def demarrer_calcul(self):
+        """Lance le calcul de trajectoire dans un thread (non bloquant)."""
+        if self.calcul_en_cours:
+            return False
+        if self.phase == CARTOGRAPHIE:
+            self.machine.transition(CALCUL, "fermeture de boucle")
+        elif self.phase == COURSE:
+            self.machine.transition(CALCUL, "recalcul trajectoire")
+        g = self.slam.maps[0]
+        P = g.probability().copy()
+        res, origin, n_map = g.res, g.origin, g.n
+        chemin = np.array(self.chemin)
+        maps_L = [m.L.copy() for m in self.slam.maps]
+        voiture = self.voiture
+        dossier = self.dossier
+        self._calcul_resultat = None
+        self._calcul_erreur = None
+
+        def travail():
+            try:
+                r = self._calculer_et_sauver(P, res, origin, chemin, voiture,
+                                             maps_L, dossier)
+                self._calcul_resultat = (r, P, origin, n_map, res)
+            except Exception as e:                  # noqa: BLE001
+                self._calcul_erreur = e
+
+        self._calcul_thread = threading.Thread(target=travail, daemon=True)
+        self._calcul_thread.start()
+        self.message = "calcul de trajectoire en cours..."
+        return True
+
+    def calcul_pret(self):
+        """À appeler dans la boucle : applique le résultat quand il est prêt."""
+        if self._calcul_thread is None or self._calcul_thread.is_alive():
+            return False
+        self._calcul_thread.join(timeout=0)
+        self._calcul_thread = None
+        if self._calcul_erreur is not None:
+            self.message = f"échec du calcul : {self._calcul_erreur}"
+            self._calcul_erreur = None
+            if self.phase == CALCUL:
+                self.machine.transition(CARTOGRAPHIE)
+            return True
+        if self._calcul_resultat is None:
+            return True
+        r, P, origin, n_map, res = self._calcul_resultat
+        self._calcul_resultat = None
+        self._appliquer_resultat_calcul(r, P, origin, n_map, res)
+        return True
 
     def _apercu(self, P, g, r):
         try:
@@ -417,19 +513,19 @@ class PiloteCircuit:
         xy, vp = self.traj["xy"], self.traj["v"]
         n = len(xy)
         x, y, th = self.arriere()
-        # plus proche point, cherché autour du précédent (évite les sauts)
-        fen = (self.i_proche + np.arange(-10, 40)) % n
-        d = np.hypot(xy[fen, 0] - x, xy[fen, 1] - y)
-        self.i_proche = int(fen[np.argmin(d)])
+        if self.suivi is None:
+            self.suivi = SuiviTrajectoire(xy, self.traj["s"],
+                                          self.traj["cap"], self.traj["k"])
+        proj = self.suivi.projeter(x, y, th)
+        self.i_proche = int(proj["i"])
         i = self.i_proche
         v = max(v_mesuree if np.isfinite(v_mesuree) else 0.0, 0.0)
         pas = float(np.mean(np.diff(self.traj["s"][:10])))
         cap_t, k_t = self.traj["cap"], self.traj["k"]
         # écarts à la trajectoire (essieu arrière) : e > 0 = voiture à gauche,
         # psi > 0 = voiture tournée vers la gauche de la trajectoire
-        c, s_ = math.cos(cap_t[i]), math.sin(cap_t[i])
-        e = -s_ * (x - xy[i, 0]) + c * (y - xy[i, 1])
-        psi = _wrap(th - cap_t[i])
+        e = proj["e_lat"]
+        psi = proj["e_cap"]
         self.ecart_lat = e
         # 1. anticipation : courbure de la trajectoire un peu en avant
         #    (retard de la direction + du lacet), moyennée sur ~0,3 m
