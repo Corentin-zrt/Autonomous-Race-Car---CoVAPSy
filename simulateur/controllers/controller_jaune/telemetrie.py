@@ -252,11 +252,16 @@ class Telemetrie:
             a_lat_max=p.voiture.a_lat_max, d_avant=d_avant,
             ttc=max(d_avant - PARE_CHOCS_M, 0.0) / v if v > 0.1 else NAN,
             dist=self.dist, calcul_ms=1000 * calcul_s, pas_ms=1000 * self.pas_s,
-            temps_reel=self._temps_reel(t))
+            temps_reel=self._temps_reel(t),
+            calcul_en_cours=1.0 if getattr(p, "calcul_en_cours", False) else 0.0,
+            scans_rejetes=float(getattr(p.slam, "scans_rejetes", 0)))
         if self.suivi is not None:
             s, e_lat, e_cap, v_prof, k = self.suivi.projeter(x, y, cap)
             val.update(s=s, e_lat=e_lat, e_cap=math.degrees(e_cap), v_prof=v_prof,
-                       braq_prof=math.degrees(math.atan(p.L * k)))
+                       courbure_prof=k,
+                       braq_prof=math.degrees(math.atan(p.L * k)),
+                       longueur_traj=self.suivi.longueur,
+                       temps_theorique=self.suivi.temps)
             c = self.chrono
             if c.tour or (auto and v > 0.05):
                 c.maj(t, s)

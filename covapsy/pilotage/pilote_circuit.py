@@ -158,6 +158,7 @@ class PiloteCircuit:
         self.SCORE_MIN = 0.25
         self.message = ""
         self.suivi = None
+        self.diagnostic_trajectoire = {}
         self._calcul_thread = None
         self._calcul_resultat = None
         self._calcul_erreur = None
@@ -405,6 +406,11 @@ class PiloteCircuit:
         return r
 
     def _appliquer_resultat_calcul(self, r, P, origin, n_map, res):
+        self.diagnostic_trajectoire = dict(
+            longueur=float(r["s"][-1]),
+            temps_theorique=float(r["temps_tour"]),
+            v_min=float(r["v"].min()), v_max=float(r["v"].max()),
+            courbure_max=float(abs(r["k"]).max()))
         self._installer_traj(dict(x_m=r["xy"][:, 0], y_m=r["xy"][:, 1],
                                   v_mps=r["v"], s_m=r["s"], cap_rad=r["cap"],
                                   courbure_1pm=r["k"]))
