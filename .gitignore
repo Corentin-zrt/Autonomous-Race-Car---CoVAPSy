@@ -39,6 +39,7 @@ simulateur/controllers/controller_jaune/diag_course.npy
 simulateur/controllers/controller_jaune/diag_fin.npy
 # Figures de diagnostic générées
 **/diagnostic*.png
+!docs/images/diagnostic*.png
 # Sorties générées par les scripts de trajectoire
 trajectoire/resultats/*
 !trajectoire/resultats/.gitkeep

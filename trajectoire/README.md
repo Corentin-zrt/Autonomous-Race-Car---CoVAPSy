@@ -28,6 +28,10 @@ Le code réutilisable est dans `covapsy/` (planification, cartographie, outils).
 
 ## Utilisation
     python generer_circuit.py                         # resultats/circuit.png + .yaml
+    python generer_circuit.py --circuit ovale --largeur 1.25 --sortie exemples/circuit_ovale
+    python generer_circuit.py --circuit sinueux --largeur 1.25 --sortie exemples/circuit_sinueux
+    python generer_circuit.py --circuit serre --largeur 1.25 --sortie exemples/circuit_serre
+    python generer_circuit.py --circuit ovale --bruit --largeur 1.25 --sortie exemples/circuit_ovale_bruit
     python trajectoire_optimale.py exemples/circuit.yaml
         # -> resultats/trajectoire.csv et resultats/ligne_centrale.csv
     python afficher_trajectoire.py exemples/circuit.yaml resultats/trajectoire.csv

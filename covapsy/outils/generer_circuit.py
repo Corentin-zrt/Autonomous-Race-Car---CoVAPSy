@@ -36,6 +36,36 @@ POINTS_CONTROLE = np.array([
     [-7.4, -2.0], [-7.2, -3.2],
 ])
 
+# Autres tracés de test (points de contrôle dans le sens trigonométrique).
+POINTS_OVALE = np.array([
+    [-5.0, -2.8], [-2.5, -3.0], [0.0, -3.1], [2.5, -3.0], [5.0, -2.8],
+    [6.0, -1.5], [6.0, 1.5], [5.0, 2.8],
+    [2.5, 3.0], [0.0, 3.1], [-2.5, 3.0], [-5.0, 2.8],
+    [-6.0, 1.5], [-6.0, -1.5],
+])
+POINTS_SINUEUX = np.array([
+    [-6.0, -2.8], [-4.0, -2.2], [-2.5, -3.0], [-0.5, -2.2],
+    [1.0, -2.9], [2.8, -2.1], [4.2, -2.7], [6.2, -1.8],
+    [6.8, 0.0], [5.8, 1.4], [6.2, 2.6], [4.3, 3.1],
+    [2.5, 2.3], [0.7, 3.1], [-1.0, 2.3], [-2.8, 3.0],
+    [-4.5, 2.2], [-6.2, 2.7], [-7.0, 1.0], [-5.9, -0.4],
+    [-6.6, -1.8],
+])
+POINTS_SERRE = np.array([
+    [-4.5, -3.0], [-1.5, -3.0], [1.5, -3.0], [4.5, -3.0],
+    [5.8, -1.8], [6.0, 0.0], [5.0, 1.3], [3.3, 1.2],
+    [2.6, 0.2], [1.6, 0.8], [1.4, 2.2], [2.8, 3.0],
+    [4.3, 3.2], [2.0, 3.5], [-0.8, 3.2], [-2.5, 2.2],
+    [-1.6, 1.0], [-3.2, 0.3], [-4.8, 1.0], [-5.9, 0.0],
+    [-5.8, -1.8],
+])
+VARIANTES = {
+    "circuit": POINTS_CONTROLE,
+    "ovale": POINTS_OVALE,
+    "sinueux": POINTS_SINUEUX,
+    "serre": POINTS_SERRE,
+}
+
 
 def ligne_centrale(points, pas=0.01):
     """Spline cubique périodique passant par les points, échantillonnée."""
@@ -47,8 +77,10 @@ def ligne_centrale(points, pas=0.01):
 
 
 def generer(largeur=1.0, epaisseur_mur=0.10, resolution=0.05, taille=20.0,
-            bruit=False, graine=0):
-    c, longueur = ligne_centrale(POINTS_CONTROLE)
+            bruit=False, graine=0, variante="circuit"):
+    if variante not in VARIANTES:
+        raise ValueError(f"variante de circuit inconnue : {variante}")
+    c, longueur = ligne_centrale(VARIANTES[variante])
     n = int(math.ceil(taille / resolution))
     origine = -n * resolution / 2.0
 
@@ -85,12 +117,15 @@ def main():
     ap.add_argument("--taille", type=float, default=20.0, help="côté de la carte (m)")
     ap.add_argument("--bruit", action="store_true", help="imperfections type SLAM")
     ap.add_argument("--afficher", action="store_true")
+    ap.add_argument("--circuit", choices=sorted(VARIANTES), default="circuit",
+                    help="tracé prédéfini (circuit, ovale, sinueux, serre)")
     a = ap.parse_args()
 
     P, res, orig, L = generer(a.largeur, resolution=a.resolution,
-                              taille=a.taille, bruit=a.bruit)
+                              taille=a.taille, bruit=a.bruit,
+                              variante=a.circuit)
     png, yml = sauver_carte(a.sortie, P, res, orig)
-    print(f"Circuit : longueur ligne centrale {L:.1f} m, largeur {a.largeur} m")
+    print(f"Circuit {a.circuit} : longueur ligne centrale {L:.1f} m, largeur {a.largeur} m")
     print(f"Carte {P.shape[1]}x{P.shape[0]} cellules de {res*100:.0f} cm -> {png}, {yml}")
 
     if a.afficher:
