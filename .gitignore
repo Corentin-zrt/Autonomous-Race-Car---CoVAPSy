@@ -37,3 +37,5 @@ simulateur/controllers/controller_jaune/journal_jaune.txt
 simulateur/controllers/controller_jaune/diag_lidar.npz
 simulateur/controllers/controller_jaune/diag_course.npy
 simulateur/controllers/controller_jaune/diag_fin.npy
+# Figures de diagnostic générées
+**/diagnostic*.png

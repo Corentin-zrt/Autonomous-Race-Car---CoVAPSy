@@ -1,9 +1,15 @@
+import os
+
 import numpy as np
 import pytest
 
 from carte_io import sauver_carte
 from generer_circuit import generer
 from trajectoire_optimale import Voiture, calculer, sauver_csv
+
+RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PISTE_WEBOTS = os.path.join(RACINE, "simulateur", "controllers",
+                            "controller_jaune", "piste_webots.yaml")
 
 
 @pytest.fixture(scope="module")
@@ -12,7 +18,7 @@ def resultat(tmp_path_factory):
     P, res, origine, _ = generer(largeur=1.0, resolution=0.05)
     _, yaml = sauver_carte(str(dossier / "circuit"), P, res, origine)
     voiture = Voiture()
-    return calculer(yaml, voiture, lambdas=(0.0, 0.02)), voiture, dossier
+    return calculer(yaml, voiture), voiture, dossier
 
 
 def test_limites_physiques(resultat):
@@ -31,6 +37,20 @@ def test_trajectoire_reste_sur_la_piste(resultat):
     # chaque point est plus proche de la ligne centrale que la demi-largeur max
     d = np.hypot(*(r["xy"][:, None, :] - r["centre"][None, :, :]).transpose(2, 0, 1)).min(1)
     assert d.max() < 0.6
+    assert r["clearance_carrosserie"] > 0.0
+    assert r["contraintes"]["courbure_ok"]
+    assert r["contraintes"]["clearance_ok"]
+    assert r["contraintes"]["orientation_ok"]
+
+
+def test_piste_webots_planifiable():
+    r = calculer(PISTE_WEBOTS, Voiture())
+    assert r["temps_tour"] > 0
+    assert r["contraintes"]["courbure_ok"]
+    assert r["contraintes"]["clearance_ok"]
+    assert r["contraintes"]["orientation_ok"]
+    assert np.all(np.isfinite(r["xy"]))
+    assert np.abs(r["k"]).max() <= Voiture().courbure_max * (1 + 1e-4)
 
 
 def test_export_csv(resultat):

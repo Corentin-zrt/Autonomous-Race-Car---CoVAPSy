@@ -28,9 +28,11 @@ Les paramètres par défaut de la voiture sont lus dans `config/tt02.yaml` (TT-0
    largeurs variables. Largeurs disponibles à gauche/droite mesurées le long de la normale
    dans la zone roulable ; clearance calculée par champ de distance aux murs.
 3. **Trajectoire** : décalage latéral a_i de la ligne centrale, borné par la piste. On minimise
-   Σ|P''|² + λ Σ|P'|² (courbure + longueur) par moindres carrés bornés. On balaie λ et on garde la
-   trajectoire de temps au tour minimal dont la courbure respecte le braquage :
-   |k| ≤ tan(δ_max) / empattement (rayon min ≈ 0,79 m avec la config TT-02 mesurée).
+   courbure + longueur + lissage du décalage sous la **contrainte explicite**
+   |κ_i| ≤ tan(δ_max) / empattement (rayon min ≈ 0,79 m avec la config TT-02 mesurée), par SLSQP
+   avec courbure et gradient évalués par abscisse curviligne. La faisabilité est vérifiée après
+   coup (courbure, clearance carrosserie, orientation) ; une piste trop serrée produit un
+   avertissement et un diagnostic au lieu d'une exception.
 4. **Vitesse** : v ≤ √(a_lat_max/|k|), puis passe avant (accélération moteur décroissante avec v)
    et passe arrière (freinage), toutes deux limitées par l'ellipse d'adhérence
    (a_long/a_max)² + (a_lat/a_lat_max)² ≤ 1. Circuit fermé : plusieurs tours enchaînés.
@@ -39,5 +41,5 @@ Les paramètres par défaut de la voiture sont lus dans `config/tt02.yaml` (TT-0
 CSV : `s_m, x_m, y_m, cap_rad, courbure_1pm, braquage_deg, v_mps, a_long_mps2, a_lat_mps2, t_s`
 (1re ligne : temps au tour et paramètres).
 
-Limites actuelles : l'optimisation de la trajectoire ne contraint pas encore explicitement la
-courbure (bloc 3) ; pas de vitesse de braquage max ni de dérapage (modèle cinématique).
+Limites actuelles : pas de vitesse de braquage max ni de dérapage (modèle cinématique) ; le
+profil de vitesse est traité au bloc 4.

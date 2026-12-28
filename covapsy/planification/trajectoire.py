@@ -12,11 +12,10 @@ d'occupation (format de carte_io.py / slam2d.py).
    robuste (gère les circuits à plusieurs îlots). Largeurs disponibles à
    gauche/droite mesurées dans la zone roulable.
 3. Trajectoire : P_i = C_i + a_i * N_i, a_i dans [-w_droite, w_gauche].
-   On minimise   sum |P''|^2  +  lambda * sum |P'|^2
-   (courbure + longueur) par moindres carrés bornés (scipy lsq_linear).
-   lambda = 0 donne la trajectoire à courbure minimale ; on balaie lambda et on
-   garde la trajectoire au temps au tour minimal qui respecte le braquage
-   (|courbure| <= tan(braquage_max) / empattement).
+   On minimise la courbure + longueur + lissage du décalage sous la contrainte
+   explicite |κ_i| <= tan(braquage_max) / empattement (SLSQP, courbure et
+   gradient évalués par abscisse curviligne). Si la piste est trop serrée pour
+   la voiture, la meilleure solution est renvoyée avec un diagnostic.
 4. Profil de vitesse (modèle "g-g", ellipse d'adhérence) :
    - v <= sqrt(a_lat_max / |k|)  (adhérence latérale) et v <= v_max ;
    - passe avant : accélération moteur a_acc(v) = a_acc_max (1 - v / v_max),
@@ -34,61 +33,158 @@ import math
 from dataclasses import asdict
 
 import numpy as np
-from scipy.interpolate import splev
-from scipy.optimize import lsq_linear
+from scipy.optimize import lsq_linear, minimize
 
-from ..cartographie.carte import analyser_carte, clearance_carrosserie
+from ..cartographie.carte import (analyser_carte, clearance_carrosserie,
+                                  echantillonner_champ)
 from ..cartographie.carte_io import charger_carte
 from ..config import Voiture
-from ..geometrie import reechantillonner_periodique as _reechantillonner
+from ..geometrie import aire_signee, courbure_arc, courbure_triplet
 
 
 # --------------------------------------------------------------------------
 # 3. Optimisation de la trajectoire
 # --------------------------------------------------------------------------
-def optimiser_trajectoire(C, N, w_g, w_d, lam=0.0, mu=0.05):
-    """Moindres carrés bornés sur les décalages latéraux a_i.
-    mu : petite régularisation sur la variation de a (trajectoire lisse)."""
-    n = len(C)
+def _operateurs(n):
     I = np.eye(n)
-    D2 = np.roll(I, 1, 1) - 2 * I + np.roll(I, -1, 1)   # dérivée 2nde périodique
-    D1 = np.roll(I, -1, 1) - I                           # dérivée 1ère
+    D2 = np.roll(I, 1, 1) - 2 * I + np.roll(I, -1, 1)
+    D1 = np.roll(I, -1, 1) - I
+    return D1, D2
+
+
+def _solution_lsq(C, N, w_g, w_d, lam, mu):
+    """Solution initiale rapide : moindres carrés bornés sans contrainte de courbure."""
+    n = len(C)
+    D1, D2 = _operateurs(n)
     blocs_A, blocs_b = [], []
     for D, w in ((D2, 1.0), (D1, math.sqrt(lam))):
         if w == 0:
             continue
         for k in range(2):
             blocs_A.append(w * D * N[:, k][None, :])
-            blocs_b.append(-w * D @ C[:, k])
+            blocs_b.append(-w * (D @ C[:, k]))
     blocs_A.append(math.sqrt(mu) * D1)
     blocs_b.append(np.zeros(n))
-    A = np.vstack(blocs_A)
-    b = np.concatenate(blocs_b)
-    lo = -np.maximum(w_d, 1e-6)
+    lo = np.minimum(-np.maximum(w_d, 1e-6), np.maximum(w_g, 1e-6) - 2e-6)
     hi = np.maximum(w_g, 1e-6)
-    lo = np.minimum(lo, hi - 2e-6)
-    res = lsq_linear(A, b, bounds=(lo, hi), method="trf", tol=1e-10,
-                     max_iter=2000)
-    return C + res.x[:, None] * N, res.x
+    res = lsq_linear(np.vstack(blocs_A), np.concatenate(blocs_b),
+                     bounds=(lo, hi), method="trf", tol=1e-10, max_iter=2000)
+    return res.x
 
 
-def geometrie(chemin, pas):
-    """Rééchantillonne le chemin fermé et calcule s, cap, courbure."""
-    # lissage : tolérance ~5 mm par point
-    P, tck = _reechantillonner(chemin, pas, lissage=len(chemin) * 0.005 ** 2)
+def optimiser_trajectoire(C, N, w_g, w_d, lam=0.01, mu=0.05, voiture=None,
+                          maxiter=80, retour_infos=False):
+    """Optimise les décalages latéraux sous contrainte |κ| <= κ_max.
+
+    Le problème est résolu par SLSQP : objectif quadratique (courbure +
+    longueur + lissage du décalage), bornes -w_d <= a <= w_g, contraintes
+    non linéaires κ_max² - κ_i² >= 0. La courbure et son gradient sont
+    évalués par différences finies locales en abscisse curviligne.
+    """
+    voiture = voiture or Voiture()
+    C = np.asarray(C, float)
+    N = np.asarray(N, float)
+    n = len(C)
+    kmax = voiture.courbure_max
+    D1, D2 = _operateurs(n)
+    lo = np.minimum(-np.maximum(w_d, 1e-6), np.maximum(w_g, 1e-6) - 2e-6)
+    hi = np.maximum(w_g, 1e-6)
+
+    def chemin(a):
+        return C + a[:, None] * N
+
+    def objectif(a):
+        P = chemin(a)
+        D2P = D2 @ P
+        D1P = D1 @ P
+        D1a = D1 @ a
+        return float((np.sum(D2P * D2P) + lam * np.sum(D1P * D1P)
+                      + mu * np.sum(D1a * D1a)) / n)
+
+    def gradient(a):
+        P = chemin(a)
+        g = np.zeros(n)
+        for k in range(2):
+            ak = a * N[:, k]
+            r2 = D2 @ (D2 @ ak + D2 @ C[:, k])
+            r1 = D1 @ (D1 @ ak + D1 @ C[:, k])
+            g += 2.0 * N[:, k] * (r2 + lam * r1)
+        g += 2.0 * mu * (D1.T @ (D1 @ a))
+        return g / n
+
+    def contraintes(a):
+        k = courbure_arc(chemin(a))
+        return (kmax * kmax - k * k) / (kmax * kmax)
+
+    def jac_contraintes(a):
+        P = chemin(a)
+        k = courbure_arc(P)
+        J = np.zeros((n, n))
+        eps = 1e-5
+        for i in range(n):
+            im, ip = (i - 1) % n, (i + 1) % n
+            p_m, p_0, p_p = P[im], P[i], P[ip]
+            for j, (d_m, d_0, d_p) in (
+                    (im, (eps * N[im], 0.0, 0.0)),
+                    (i, (0.0, eps * N[i], 0.0)),
+                    (ip, (0.0, 0.0, eps * N[ip]))):
+                kp = courbure_triplet(p_m + d_m, p_0 + d_0, p_p + d_p)
+                J[i, j] = -2.0 * k[i] * ((kp - k[i]) / eps) / (kmax * kmax)
+        return J
+
+    # Départ : ligne centrale ou solution moindres carrés, le moins courbé.
+    a_zero = np.zeros(n)
+    k_zero = courbure_arc(C)
+    a_lsq = _solution_lsq(C, N, w_g, w_d, lam, mu)
+    k_lsq = courbure_arc(chemin(a_lsq))
+    if np.abs(k_lsq).max() < np.abs(k_zero).max():
+        a0, k0 = a_lsq, k_lsq
+    else:
+        a0, k0 = a_zero, k_zero
+    if np.abs(k0).max() <= kmax:
+        a_final, infos = a0, dict(ok=True, iter=0, methode="initial",
+                                  max_courbure=float(np.abs(k0).max()))
+    else:
+        res = minimize(
+            objectif, a0, jac=gradient, method="SLSQP",
+            bounds=list(zip(lo, hi)),
+            constraints=[{"type": "ineq", "fun": contraintes,
+                          "jac": jac_contraintes}],
+            options={"maxiter": maxiter, "ftol": 1e-9, "disp": False})
+        k_final = courbure_arc(chemin(res.x))
+        # garder la meilleure solution entre le départ et SLSQP
+        if np.abs(k_final).max() > np.abs(k0).max():
+            a_final, k_final, methode = a0, k0, "initial (repli)"
+        else:
+            a_final, methode = res.x, "slsqp"
+        infos = dict(ok=bool(np.abs(k_final).max() <= kmax * (1 + 1e-4)),
+                     iter=int(getattr(res, "nit", 0)), methode=methode,
+                     max_courbure=float(np.abs(k_final).max()),
+                     message=str(getattr(res, "message", "")))
+    chemin_final = chemin(a_final)
+    if retour_infos:
+        return chemin_final, a_final, infos
+    return chemin_final, a_final
+
+
+def geometrie(chemin, pas=None):
+    """Géométrie d'un chemin fermé : s, ds, cap et courbure par abscisse curviligne.
+
+    Le paramètre `pas` est conservé pour compatibilité ; le chemin fourni est
+    déjà discrétisé et n'est pas rééchantillonné ici.
+    """
+    P = np.asarray(chemin, float)
     n = len(P)
-    u = np.linspace(0, 1, 4000, endpoint=False)
-    # paramètres u des points P : recalcul par plus proche voisin (fin)
-    x, y = splev(u, tck)
-    d = (x[None, :] - P[:, :1]) ** 2 + (y[None, :] - P[:, 1:]) ** 2
-    up = u[np.argmin(d, axis=1)]
-    dx, dy = splev(up, tck, der=1)
-    ddx, ddy = splev(up, tck, der=2)
-    k = (dx * ddy - dy * ddx) / np.power(dx * dx + dy * dy, 1.5)
-    cap = np.arctan2(dy, dx)
-    ds = np.hypot(*np.diff(np.vstack([P, P[:1]]), axis=0).T)
-    s = np.r_[0, np.cumsum(ds)[:-1]]
-    return P, s, ds, cap, k
+    if n < 3:
+        raise ValueError("chemin fermé de moins de 3 points")
+    Q = np.vstack([P, P[:1]])
+    d = np.hypot(*np.diff(Q, axis=0).T)
+    s = np.r_[0.0, np.cumsum(d)[:-1]]
+    # cap au sommet : tangente centrée
+    T = np.roll(P, -1, 0) - np.roll(P, 1, 0)
+    cap = np.arctan2(T[:, 1], T[:, 0])
+    k = courbure_arc(P)
+    return P, s, d, cap, k
 
 
 # --------------------------------------------------------------------------
@@ -124,37 +220,74 @@ def profil_vitesse(k, ds, v_car: Voiture, tours=3):
 
 
 # --------------------------------------------------------------------------
-def calculer(chemin_carte, voiture=Voiture(), pas=0.10,
-             lambdas=(0.0, 0.005, 0.01, 0.02, 0.05, 0.1)):
+def verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture,
+                         tol_courbure=1e-4):
+    """Contrôles de faisabilité de la trajectoire finale."""
+    kmax = voiture.courbure_max
+    kmax_obs = float(np.abs(k).max())
+    points_hors = int(np.sum(np.abs(k) > kmax * (1.0 + tol_courbure)))
+    clear_car = clearance_carrosserie(Pt, cap, infos["piste"], res, origine,
+                                      voiture)
+    clear_centre = echantillonner_champ(infos["distance_murs"], res,
+                                        origine, Pt)
+    return dict(
+        courbure_max=float(kmax),
+        courbure_observee=kmax_obs,
+        R_min_theorique=float(1.0 / kmax),
+        R_min_observe=float(1.0 / max(kmax_obs, 1e-9)),
+        points_hors_courbure=points_hors,
+        courbure_ok=points_hors == 0,
+        clearance_carrosserie=float(clear_car),
+        clearance_centre_min=float(np.min(clear_centre)),
+        clearance_ok=bool(clear_car > 0.0),
+        orientation_ok=bool(aire_signee(Pt) > 0.0),
+        ferme=True,
+    )
+
+
+def calculer(chemin_carte, voiture=Voiture(), pas=0.10, lam=0.01,
+             maxiter=80):
+    """Carte -> trajectoire faisable (si possible) et profil de vitesse."""
     P, res, origine = charger_carte(chemin_carte)
     infos = analyser_carte(P, res, origine, voiture, pas=pas)
     C, N, w_g, w_d = infos["C"], infos["N"], infos["w_g"], infos["w_d"]
     if np.any(w_g + w_d <= 0):
         print("ATTENTION : piste trop étroite par endroits pour la voiture + marge")
 
-    k_max = voiture.courbure_max
-    meilleur = None
-    for lam in lambdas:
-        chemin, a = optimiser_trajectoire(C, N, w_g, w_d, lam)
-        Pt, s, ds, cap, k = geometrie(chemin, pas)
-        v, a_long, a_lat, t, T = profil_vitesse(k, ds, voiture)
-        ok = np.abs(k).max() <= k_max
-        print(f"  lambda={lam:<6g} temps au tour {T:6.2f} s   "
-              f"R_min {1/np.abs(k).max():.2f} m   {'ok' if ok else 'braquage dépassé'}")
-        if ok and (meilleur is None or T < meilleur["temps_tour"]):
-            meilleur = dict(lam=lam, xy=Pt, s=s, cap=cap, k=k, v=v,
-                            a_long=a_long, a_lat=a_lat, t=t, temps_tour=T)
-    if meilleur is None:
-        raise RuntimeError(
-            f"Aucune trajectoire ne respecte le rayon de braquage minimal "
-            f"({1/k_max:.2f} m) : circuit trop serré pour cette voiture.")
-    meilleur["braquage"] = np.arctan(voiture.empattement * meilleur["k"])
-    meilleur["centre"] = C
-    meilleur["bords"] = (C + w_g[:, None] * N, C - w_d[:, None] * N)
-    meilleur["clearance"] = infos["clearance"]
-    meilleur["clearance_carrosserie"] = clearance_carrosserie(
-        meilleur["xy"], meilleur["cap"], infos["piste"], res, origine, voiture)
-    return meilleur
+    chemin, a, opt = optimiser_trajectoire(
+        C, N, w_g, w_d, lam=lam, mu=0.05, voiture=voiture,
+        maxiter=maxiter, retour_infos=True)
+    Pt, s, ds, cap, k = geometrie(chemin, pas)
+    v, a_long, a_lat, t, T = profil_vitesse(k, ds, voiture)
+    controles = verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture)
+    controles["optimisation"] = opt
+
+    print(f"  contrainte courbure |k| <= {controles['courbure_max']:.3f} 1/m "
+          f"(R_min >= {controles['R_min_theorique']:.2f} m) : "
+          f"observé max {controles['courbure_observee']:.3f} 1/m "
+          f"(R_min {controles['R_min_observe']:.2f} m) -> "
+          f"{'OK' if controles['courbure_ok'] else 'DÉPASSÉE'}")
+    print(f"  clearance carrosserie min {controles['clearance_carrosserie']:.2f} m, "
+          f"clearance centre min {controles['clearance_centre_min']:.2f} m "
+          f"({'OK' if controles['clearance_ok'] else 'CONTACT'})")
+    if not controles["courbure_ok"]:
+        print(f"ATTENTION : rayon de braquage dépassé sur "
+              f"{controles['points_hors_courbure']} points "
+              f"(piste plus serrée que la voiture ou marge trop grande) ; "
+              f"la trajectoire reste utilisable en réduisant la vitesse dans ces zones.")
+    if not controles["orientation_ok"]:
+        print("ATTENTION : orientation de la trajectoire inversée ou repliée")
+
+    total = float(s[-1] + ds[-1])
+    return dict(
+        lam=lam, xy=Pt, s=s, ds=ds, cap=cap, k=k, v=v, a_long=a_long,
+        a_lat=a_lat, t=t, temps_tour=T, longueur=total,
+        braquage=np.arctan(voiture.empattement * k),
+        centre=C, bords=(C + w_g[:, None] * N, C - w_d[:, None] * N),
+        clearance=echantillonner_champ(infos["distance_murs"], res, origine, Pt),
+        clearance_carrosserie=controles["clearance_carrosserie"],
+        contraintes=controles,
+    )
 
 
 def sauver_csv(chemin, r, voiture):
@@ -187,8 +320,8 @@ def main():
     r = calculer(a.carte, voiture, pas=a.pas)
     sauver_csv(a.sortie, r, voiture)
     print(f"Meilleure trajectoire : lambda={r['lam']}, temps au tour "
-          f"{r['temps_tour']:.2f} s, longueur {r['s'][-1]:.1f} m, "
-          f"v moy {r['s'][-1]/r['temps_tour']:.2f} m/s, "
+          f"{r['temps_tour']:.2f} s, longueur {r['longueur']:.1f} m, "
+          f"v moy {r['longueur']/r['temps_tour']:.2f} m/s, "
           f"v min/max {r['v'].min():.2f}/{r['v'].max():.2f} m/s -> {a.sortie}")
 
 

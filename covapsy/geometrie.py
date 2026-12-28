@@ -37,3 +37,36 @@ def reechantillonner_periodique(pts, pas, lissage=0.0):
     uu = np.interp(np.linspace(0, L, n, endpoint=False), s, np.r_[u, 1.0])
     x, y = splev(uu, tck)
     return np.stack([x, y], 1), tck
+
+
+def courbure_triplet(p0, p1, p2):
+    """Courbure signée (1/m) au sommet p1 connaissant p0, p1, p2."""
+    a = p1 - p0
+    b = p2 - p1
+    la, lb = math.hypot(a[0], a[1]), math.hypot(b[0], b[1])
+    cross = a[0] * b[1] - a[1] * b[0]
+    dot = a[0] * b[0] + a[1] * b[1]
+    ds = 0.5 * (la + lb)
+    return math.atan2(cross, dot) / max(ds, 1e-9)
+
+
+def courbure_locale(P, i):
+    """Courbure signée (1/m) au sommet i d'un polygone fermé."""
+    P = np.asarray(P, float)
+    n = len(P)
+    return courbure_triplet(P[(i - 1) % n], P[i], P[(i + 1) % n])
+
+
+def courbure_arc(P):
+    """Courbure signée (1/m) par abscisse curviligne sur un chemin fermé."""
+    P = np.asarray(P, float)
+    n = len(P)
+    e = np.roll(P, -1, 0) - P                    # segment i -> i+1
+    ep = np.roll(e, 1, 0)                        # segment i-1 -> i
+    le = np.hypot(e[:, 0], e[:, 1])
+    lp = np.hypot(ep[:, 0], ep[:, 1])
+    cross = ep[:, 0] * e[:, 1] - ep[:, 1] * e[:, 0]
+    dot = ep[:, 0] * e[:, 0] + ep[:, 1] * e[:, 1]
+    dpsi = np.arctan2(cross, dot)
+    ds = 0.5 * (lp + le)
+    return dpsi / np.maximum(ds, 1e-9)
