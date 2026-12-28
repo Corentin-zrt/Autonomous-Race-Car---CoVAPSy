@@ -108,7 +108,7 @@ def eroder(masque, rayon_cellules):
     return out
 
 
-def _distance_le_long(masque, res, origine, p, n, signe, d_max=3.0):
+def _distance_le_long(masque, res, origine, p, n, signe, d_max=5.0):
     """Distance parcourue depuis p le long de signe*n avant de sortir du masque."""
     ny, nx = masque.shape
     t = np.arange(0.0, d_max, res / 3)
@@ -230,7 +230,9 @@ def calculer(P, res, origine, chemin_ref, voiture=Voiture(), pas=0.10,
     """chemin_ref : (N,2) tour fermé parcouru DANS LE SENS de la course."""
     libre = P < seuil_libre
     roulable = eroder(libre, (voiture.largeur / 2 + voiture.marge) / res)
-    C = ligne_centrale(libre, res, origine, chemin_ref, pas)
+    # recentrage sur la zone réellement roulable (et non le libre brut)
+    base = roulable if roulable.any() else libre
+    C = ligne_centrale(base, res, origine, chemin_ref, pas)
     N = normales(C)
     w_g = _lisser_largeur(_distance_le_long(roulable, res, origine, C, N, +1))
     w_d = _lisser_largeur(_distance_le_long(roulable, res, origine, C, N, -1))

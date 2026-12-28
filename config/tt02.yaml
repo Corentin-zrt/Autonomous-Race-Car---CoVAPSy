@@ -13,6 +13,8 @@ voiture:
   a_frein_max: 2.4          # m/s²
   marge: 0.18               # m, marge de sécurité aux murs
   v_braquage_sature: 1.2    # m/s, épingles plus serrées que le braquage
+  porte_a_faux_avant: 0.36  # m, essieu arrière -> pare-chocs avant
+  porte_a_faux_arriere: 0.10 # m, essieu arrière -> arrière
 
 lidar:
   avance: 0.20              # m, lidar devant l'essieu arrière

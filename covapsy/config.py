@@ -81,6 +81,8 @@ class Voiture:
     a_frein_max: float = _D.get("a_frein_max", 2.4)
     marge: float = _D.get("marge", 0.18)
     v_braquage_sature: float = _D.get("v_braquage_sature", 1.2)
+    porte_a_faux_avant: float = _D.get("porte_a_faux_avant", 0.36)
+    porte_a_faux_arriere: float = _D.get("porte_a_faux_arriere", 0.10)
 
     @property
     def courbure_max(self):

@@ -8,9 +8,9 @@ d'occupation (format de carte_io.py / slam2d.py).
 ------
 1. Carte -> zone roulable : cellules libres (P < seuil), puis érosion de la
    demi-largeur de la voiture + marge (le CENTRE de la voiture doit y rester).
-2. Ligne centrale : équidistante du bord intérieur et du bord extérieur
-   (iso-ligne 0 de d_int - d_ext, distances euclidiennes à chaque bord).
-   Largeurs disponibles à gauche/droite mesurées le long de la normale.
+2. Ligne centrale : squelette (axe médian) de la zone libre, boucle fermée
+   robuste (gère les circuits à plusieurs îlots). Largeurs disponibles à
+   gauche/droite mesurées dans la zone roulable.
 3. Trajectoire : P_i = C_i + a_i * N_i, a_i dans [-w_droite, w_gauche].
    On minimise   sum |P''|^2  +  lambda * sum |P'|^2
    (courbure + longueur) par moindres carrés bornés (scipy lsq_linear).
@@ -34,105 +34,13 @@ import math
 from dataclasses import asdict
 
 import numpy as np
-from scipy import ndimage
-from scipy.interpolate import splprep, splev
+from scipy.interpolate import splev
 from scipy.optimize import lsq_linear
 
+from ..cartographie.carte import analyser_carte, clearance_carrosserie
 from ..cartographie.carte_io import charger_carte
 from ..config import Voiture
-
-
-# --------------------------------------------------------------------------
-# 1-2. Analyse de la carte
-# --------------------------------------------------------------------------
-def analyser_piste(P, res, origine, voiture, seuil_libre=0.35, pas=0.10):
-    """Renvoie ligne centrale C (N,2), normales N (N,2) vers la gauche,
-    largeurs w_g, w_d (m) dans la zone roulable, et le masque roulable."""
-    libre = P < seuil_libre
-    # plus grande composante libre = la piste
-    lab, n = ndimage.label(libre)
-    if n == 0:
-        raise ValueError("aucune cellule libre dans la carte")
-    tailles = ndimage.sum(libre, lab, range(1, n + 1))
-    piste = lab == (1 + int(np.argmax(tailles)))
-    # zone roulable pour le centre de la voiture
-    d_bord = ndimage.distance_transform_edt(piste) * res
-    roulable = d_bord > voiture.largeur / 2 + voiture.marge
-
-    # le complément de la piste = extérieur (touche le bord) + intérieur (trou)
-    hors = ~piste
-    lab_h, nh = ndimage.label(hors)
-    bords = set(np.unique(np.r_[lab_h[0], lab_h[-1], lab_h[:, 0], lab_h[:, -1]])) - {0}
-    if not bords:
-        raise ValueError("la piste touche le bord de la carte partout")
-    exterieur = np.isin(lab_h, list(bords))
-    interieur = hors & ~exterieur
-    if not interieur.any():
-        raise ValueError("pas de circuit fermé détecté (aucun îlot intérieur)")
-    d_int = ndimage.distance_transform_edt(~interieur)
-    d_ext = ndimage.distance_transform_edt(~exterieur)
-    f = (d_int - d_ext).astype(float)
-
-    # iso-ligne f = 0 (la plus longue)
-    import contourpy
-    ny, nx = P.shape
-    xs = origine[0] + (np.arange(nx) + 0.5) * res
-    ys = origine[1] + (np.arange(ny) + 0.5) * res
-    lignes = contourpy.contour_generator(xs, ys, f).lines(0.0)
-    c = max(lignes, key=len)
-    if np.hypot(*(c[0] - c[-1])) < 1e-9:
-        c = c[:-1]
-    # sens trigonométrique
-    aire = 0.5 * np.sum(c[:, 0] * np.roll(c[:, 1], -1) - np.roll(c[:, 0], -1) * c[:, 1])
-    if aire < 0:
-        c = c[::-1]
-
-    C, _ = _reechantillonner(c, pas, lissage=len(c) * (0.5 * res) ** 2)
-    T = np.gradient(C, axis=0)
-    T /= np.linalg.norm(T, axis=1, keepdims=True)
-    N = np.stack([-T[:, 1], T[:, 0]], 1)               # normale à gauche
-
-    def largeur(signe):
-        w = np.zeros(len(C))
-        for i in range(len(C)):
-            for t in np.arange(0.0, 5.0, res / 4):
-                p = C[i] + signe * t * N[i]
-                jx = int((p[0] - origine[0]) / res)
-                jy = int((p[1] - origine[1]) / res)
-                if not (0 <= jx < nx and 0 <= jy < ny) or not roulable[jy, jx]:
-                    break
-                w[i] = t
-        return w
-
-    return C, N, _lisser_largeur(largeur(+1)), _lisser_largeur(largeur(-1)), roulable
-
-
-def _lisser_largeur(w, demi=4):
-    """Les largeurs mesurées sur la grille sont en escalier (pas = résolution) :
-    minimum glissant (prudent) puis moyenne glissante (circulaire)."""
-    n = len(w)
-    idx = (np.arange(n)[:, None] + np.arange(-demi, demi + 1)[None, :]) % n
-    wm = w[idx].min(axis=1)
-    return wm[idx].mean(axis=1)
-
-
-def _reechantillonner(pts, pas, lissage=0.0):
-    """Spline périodique et points espacés de `pas` (abscisse curviligne)."""
-    garde = np.r_[True, np.hypot(*np.diff(pts, axis=0).T) > 1e-6]
-    pts = pts[garde]
-    if np.hypot(*(pts[0] - pts[-1])) < 1e-6:
-        pts = pts[:-1]
-    pts = np.vstack([pts, pts[:1]])                 # fermeture explicite
-    tck, _ = splprep([pts[:, 0], pts[:, 1]], s=lissage, per=1)
-    u = np.linspace(0, 1, 4000, endpoint=False)
-    x, y = splev(u, tck)
-    seg = np.hypot(np.diff(np.r_[x, x[0]]), np.diff(np.r_[y, y[0]]))
-    s = np.r_[0, np.cumsum(seg)]
-    L = s[-1]
-    n = max(int(round(L / pas)), 10)
-    uu = np.interp(np.linspace(0, L, n, endpoint=False), s, np.r_[u, 1.0])
-    x, y = splev(uu, tck)
-    return np.stack([x, y], 1), tck
+from ..geometrie import reechantillonner_periodique as _reechantillonner
 
 
 # --------------------------------------------------------------------------
@@ -219,7 +127,8 @@ def profil_vitesse(k, ds, v_car: Voiture, tours=3):
 def calculer(chemin_carte, voiture=Voiture(), pas=0.10,
              lambdas=(0.0, 0.005, 0.01, 0.02, 0.05, 0.1)):
     P, res, origine = charger_carte(chemin_carte)
-    C, N, w_g, w_d, roulable = analyser_piste(P, res, origine, voiture, pas=pas)
+    infos = analyser_carte(P, res, origine, voiture, pas=pas)
+    C, N, w_g, w_d = infos["C"], infos["N"], infos["w_g"], infos["w_d"]
     if np.any(w_g + w_d <= 0):
         print("ATTENTION : piste trop étroite par endroits pour la voiture + marge")
 
@@ -242,6 +151,9 @@ def calculer(chemin_carte, voiture=Voiture(), pas=0.10,
     meilleur["braquage"] = np.arctan(voiture.empattement * meilleur["k"])
     meilleur["centre"] = C
     meilleur["bords"] = (C + w_g[:, None] * N, C - w_d[:, None] * N)
+    meilleur["clearance"] = infos["clearance"]
+    meilleur["clearance_carrosserie"] = clearance_carrosserie(
+        meilleur["xy"], meilleur["cap"], infos["piste"], res, origine, voiture)
     return meilleur
 
 
