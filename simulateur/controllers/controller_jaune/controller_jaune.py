@@ -11,7 +11,7 @@
 #   2. calcul de la trajectoire optimale et du profil de vitesse sur la carte,
 #   3. course : localisation sur la carte + suivi de la trajectoire.
 # Les donnees de conduite sont affichees en direct (telemetrie.py -> psc_telemetry).
-# Voir pilote_circuit.py. Version d'origine : controller_jaune_original_ftg.py.bak
+# Voir covapsy/pilotage/pilote_circuit.py. Paramètres : config/tt02.yaml.
 
 from vehicle import Driver
 try:
@@ -21,14 +21,22 @@ except ImportError:
 from controller import Lidar
 import math
 import os
+import sys
 import time
 import numpy as np
-import trajectoire_np as tnp
 
-from pilote_circuit import (PiloteCircuit, CARTOGRAPHIE, CALCUL, COURSE,
-                            SECOURS)
+RACINE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+if RACINE not in sys.path:
+    sys.path.insert(0, RACINE)
+
+import covapsy.planification.trajectoire_np as tnp
+
+CFG = charger_config()
+from covapsy.config import charger_config, charger_voiture
+from covapsy.pilotage.pilote_circuit import (PiloteCircuit, CARTOGRAPHIE,
+                                             CALCUL, COURSE, SECOURS)
+from covapsy.capteurs.lidar_tournant import LidarTournant
 from carte_live import CarteLive
-from lidar_tournant import LidarTournant
 from telemetrie import Telemetrie
 
 driver = Car() if Car is not None else Driver()
@@ -56,7 +64,7 @@ def pose_vraie_lidar():
     if not (np.all(np.isfinite(p)) and np.all(np.isfinite(R))):
         return None
     th = math.atan2(R[3], R[0])
-    x, y = p[0] + 0.20 * math.cos(th), p[1] + 0.20 * math.sin(th)
+    x, y = p[0] + CFG["lidar"]["avance"] * math.cos(th), p[1] + CFG["lidar"]["avance"] * math.sin(th)
     if _ref_vraie is None:
         _ref_vraie = (x, y, th)
     x0, y0, th0 = _ref_vraie
@@ -70,7 +78,7 @@ basicTimeStep = int(driver.getBasicTimeStep())
 # voiture Webots "lachait" en vitesse (roues a ~0 deg a 1,6 m/s pour une
 # consigne de 18 deg, artefact numerique de la liaison pivot). Le SLAM garde
 # sa cadence d'origine : un scan traite toutes les ~128 ms.
-PERIODE_SCAN_MS = 128
+PERIODE_SCAN_MS = int(CFG["slam"].get("periode_scan_ms", 128))
 sensorTimeStep = basicTimeStep * max(1, round(PERIODE_SCAN_MS / basicTimeStep))
 
 # Lidar
@@ -179,15 +187,15 @@ def follow_the_gap(donnees_lidar):
 # ----------------------------------------------------------------------
 # Trajectoire optimale (PSC)
 # ----------------------------------------------------------------------
-VITESSE_CARTOGRAPHIE_MAX = 1.2   # m/s pendant le tour de cartographie
-TOURS_FTG = 2                    # tours en Follow The Gap avant de suivre la
+VITESSE_CARTOGRAPHIE_MAX = CFG["cartographie"]["vitesse_max"]
+TOURS_FTG = int(CFG["cartographie"]["tours_ftg"])  # tours FTG avant la
                                  # trajectoire optimale. Tour 1 : carte, recadree
                                  # a la fin ; tours suivants en FTG : la carte se
                                  # complete ; puis carte figee + trajectoire recalculee
 REUTILISER_CARTE = False         # True : recharge carte + trajectoire d'un run
                                  # precedent (course directe sur la trajectoire)
-RAYON_LIGNE_M = 0.8              # passage a moins de 0,8 m du depart = tour fini
-AVANCE_LIDAR_M = 0.20            # lidar 20 cm devant l'essieu arriere (proto)
+RAYON_LIGNE_M = CFG["cartographie"]["rayon_ligne"]  # m : rayon de passage au depart
+AVANCE_LIDAR_M = CFG["lidar"]["avance"]  # lidar devant l'essieu arriere
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 
 # Trajectoire. Limites MESUREES dans Webots au pas de 4 ms (banc d'essai :
@@ -202,11 +210,12 @@ DOSSIER = os.path.dirname(os.path.abspath(__file__))
 #   passees a 1,2 m/s. Marge aux murs 18 cm (erreur de localisation p95 ~0,2 m,
 #   degagement mini mesure ~10 cm).
 # Temps au tour (Webots, tours stabilises) : 33,5 s avant -> 17,2 s.
-VOITURE = tnp.Voiture(empattement=0.257, marge=0.18, v_max=5.0,
-                      a_lat_max=5.0, a_acc_max=2.4, a_frein_max=2.4,
-                      braquage_max_deg=18.0, v_braquage_sature=1.2)
-pilote = PiloteCircuit(DOSSIER, empattement=0.257, avance_lidar=AVANCE_LIDAR_M,
+VOITURE = charger_voiture()
+pilote = PiloteCircuit(DOSSIER, empattement=VOITURE.empattement,
+                       avance_lidar=AVANCE_LIDAR_M,
                        braquage_max_deg=maxangle_degre, voiture=VOITURE,
+                       resolution=CFG["slam"]["resolution"],
+                       taille_carte=CFG["slam"]["taille_carte"],
                        reutiliser=REUTILISER_CARTE)
 pilote.facteur_vitesse = float(os.environ.get("PSC_FACTEUR", "1.0"))
 if pilote.message:

@@ -23,7 +23,10 @@ import time
 
 import numpy as np
 
-import trajectoire_np as tnp
+RACINE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+if RACINE not in sys.path:
+    sys.path.insert(0, RACINE)
+from covapsy.planification import trajectoire_np as tnp  # noqa: E402
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from psc_telemetry import messages as msg                        # noqa: E402

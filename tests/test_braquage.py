@@ -6,14 +6,12 @@ import math
 import os
 import re
 
-CONTROLEUR = os.path.join(os.path.dirname(__file__), "..", "simulateur",
-                          "controllers", "controller_jaune")
-# chargé par son chemin : ne pas mettre controller_jaune/ dans sys.path
-# (son carte_io masquerait celui de trajectoire/)
-_spec = importlib.util.spec_from_file_location(
-    "trajectoire_np_jaune", os.path.join(CONTROLEUR, "trajectoire_np.py"))
-tnp = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(tnp)
+import sys
+RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if RACINE not in sys.path:
+    sys.path.insert(0, RACINE)
+
+from covapsy.planification import trajectoire_np as tnp  # noqa: E402
 
 PROTO = os.path.join(os.path.dirname(__file__), "..", "simulateur", "protos",
                      "TT02_2023b.proto")

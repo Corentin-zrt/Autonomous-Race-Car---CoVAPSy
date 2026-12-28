@@ -26,7 +26,14 @@ simulateur/controllers/my_controller_c/my_controller_c
 simulateur/controllers/controller_jaune/carte_slam.*
 simulateur/controllers/controller_jaune/trajectoire_course.csv
 simulateur/controllers/controller_jaune/apercu_trajectoire.png
+simulateur/controllers/controller_jaune/test_pilote_2d.png
+trajectoire/trajectoire.csv
+trajectoire/apercu.png
+trajectoire.csv
+apercu.png
 runs/
 scans*.csv
 simulateur/controllers/controller_jaune/journal_jaune.txt
 simulateur/controllers/controller_jaune/diag_lidar.npz
+simulateur/controllers/controller_jaune/diag_course.npy
+simulateur/controllers/controller_jaune/diag_fin.npy

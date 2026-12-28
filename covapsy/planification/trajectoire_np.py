@@ -13,30 +13,11 @@ Fonction principale : calculer(P, res, origine, chemin_reference, voiture)
 """
 
 import math
-from dataclasses import dataclass, asdict
+from dataclasses import asdict
 
 import numpy as np
 
-
-@dataclass
-class Voiture:
-    """Paramètres TT-02 (voiture du simulateur CoVAPSy)."""
-    empattement: float = 0.257     # m (proto TT02_2023b)
-    largeur: float = 0.20          # m
-    braquage_max_deg: float = 17.0 # butée réelle 18,2° (braquage_max_ackermann_deg)
-    v_max: float = 6.0             # m/s (maxSpeed contrôleur = 28 km/h = 7,8)
-    a_lat_max: float = 4.0         # m/s^2
-    a_acc_max: float = 2.5         # m/s^2
-    a_frein_max: float = 3.5       # m/s^2
-    marge: float = 0.07            # m, marge de sécurité aux murs
-    # Vitesse max là où la courbure dépasse courbure_max (épingles plus serrées
-    # que le braquage) : dans Webots, la direction n'atteint son butée qu'à
-    # basse vitesse (~18,5° sous 0,7 m/s, ~10° à 1 m/s, ~5° à 1,4 m/s).
-    v_braquage_sature: float = 0.6 # m/s
-
-    @property
-    def courbure_max(self):
-        return math.tan(math.radians(self.braquage_max_deg)) / self.empattement
+from ..config import Voiture
 
 
 def braquage_max_ackermann_deg(voie=0.15, empattement=0.257, roue_max_rad=0.35,

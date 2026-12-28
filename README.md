@@ -7,8 +7,10 @@ pour la course [CoVAPSy](https://ajuton-ens.github.io/CourseVoituresAutonomesSac
 ## Structure
 ```
 .
-├── lidar/                 Lidar Hokuyo UTM-30LX-EW : affichage live + SLAM 2D par scan matching
-├── trajectoire/           Génération de circuit, trajectoire optimale et profil de vitesse
+├── covapsy/               Noyau modulaire : config, cartographie, planification, capteurs, pilotage, outils
+├── config/                Paramètres uniques de la voiture TT-02 (tt02.yaml)
+├── lidar/                 Lidar Hokuyo UTM-30LX-EW : affichage live + point d'entrée SLAM
+├── trajectoire/           Scripts CLI : génération de circuit, trajectoire optimale, affichage
 ├── simulateur/            Projet Webots R2023b (piste, voiture TT-02, contrôleurs)
 ├── tests/                 Tests automatiques (pytest)
 └── docs/                  Documents du projet (proposition INF10)
@@ -40,7 +42,7 @@ simulé (`slam2d`), le calcul de trajectoire (`generer_circuit`,
 Les cartes d'occupation (SLAM, circuits générés, simulateur) partagent le même
 format : `carte.png` (noir = obstacle, blanc = libre, gris = inconnu) +
 `carte.yaml` (résolution, origine), compatible ROS `map_server`. Voir
-`trajectoire/carte_io.py`.
+`covapsy/cartographie/carte_io.py` (point d'entrée historique : `trajectoire/carte_io.py`).
 
 ## Contribuer
 Travailler sur une branche, puis ouvrir une pull request vers `main`.

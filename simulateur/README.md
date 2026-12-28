@@ -16,10 +16,11 @@ où les dépendances sont installées : `pip install -r ../requirements.txt` (`n
 | `psc_bridge` | Pont Webots → ZeroMQ : publie le lidar et l'IMU de la voiture. |
 | `psc_telemetry` | Interface de télémétrie (direct, enregistrement, replay), ouverte automatiquement par `controller_jaune`. Voir ci-dessous. |
 
-Les fichiers `slam2d.py` et `carte_io.py` de `controller_jaune` sont des copies
-adaptées de [`lidar/`](../lidar) et [`trajectoire/`](../trajectoire) : Webots
-n'importe que les modules du dossier du contrôleur. `trajectoire_np.py` reprend
-la méthode de `trajectoire/trajectoire_optimale.py` sans scipy.
+Le contrôleur `controller_jaune` est une enveloppe Webots : le noyau partagé
+(SLAM, cartes, planification, machine à états, lidar tournant) est dans le paquet
+[`covapsy/`](../covapsy) à la racine du dépôt. Les paramètres de la voiture sont
+dans [`config/tt02.yaml`](../config/tt02.yaml). `trajectoire_np.py` est la version
+sans scipy de la planification, utilisable dans Webots.
 
 ## Interface de télémétrie
 Elle s'ouvre toute seule au lancement de la simulation. Après un reset, la même fenêtre est réutilisée.

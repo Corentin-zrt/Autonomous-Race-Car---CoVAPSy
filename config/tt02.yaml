@@ -1,0 +1,35 @@
+# Paramètres de la voiture TT-02 (CoVAPSy / projet PSC).
+# Source de vérité unique pour la simulation Webots, le mini-simulateur
+# et, plus tard, la voiture réelle.
+# Limites mesurées dans Webots R2023b au pas de 4 ms.
+
+voiture:
+  empattement: 0.257        # m
+  largeur: 0.20             # m
+  braquage_max_deg: 18.0    # braquage de planification (butée réelle 18,2°)
+  v_max: 5.0                # m/s
+  a_lat_max: 5.0            # m/s²
+  a_acc_max: 2.4            # m/s² (plafond du régulateur Webots)
+  a_frein_max: 2.4          # m/s²
+  marge: 0.18               # m, marge de sécurité aux murs
+  v_braquage_sature: 1.2    # m/s, épingles plus serrées que le braquage
+
+lidar:
+  avance: 0.20              # m, lidar devant l'essieu arrière
+  portee_min: 0.12          # m
+  portee_max: 11.5          # m
+
+slam:
+  resolution: 0.05          # m / cellule
+  taille_carte: 30.0        # m
+  max_range: 11.5           # m
+  update_dist: 0.08         # m
+  update_angle_deg: 3.0     # deg
+  periode_scan_ms: 128      # ms
+
+cartographie:
+  vitesse_max: 1.2          # m/s pendant le tour de cartographie
+  tours_ftg: 2              # tours en Follow The Gap avant la trajectoire
+  rayon_ligne: 0.8          # m, rayon de passage au départ
+  dist_tour_min: 8.0        # m
+  rayon_retour: 3.0         # m

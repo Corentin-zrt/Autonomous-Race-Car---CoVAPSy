@@ -25,9 +25,9 @@ import os
 
 import numpy as np
 
-from slam2d import ScanMatchingSLAM, _wrap
-import trajectoire_np as tnp
-from carte_io import sauver_carte
+from ..cartographie.slam2d import ScanMatchingSLAM, _wrap
+from ..cartographie.carte_io import sauver_carte
+from ..planification import trajectoire_np as tnp
 
 CARTOGRAPHIE, CALCUL, COURSE, SECOURS = "CARTOGRAPHIE", "CALCUL", "COURSE", "SECOURS"
 
@@ -354,7 +354,7 @@ class PiloteCircuit:
     def _essayer_fermeture(self, pts):
         """Recale le scan courant sur la carte du départ (sans dérive) ; si le
         recalage est bon et qu'on est revenu au départ, ferme la boucle."""
-        from slam2d import GridMap
+        from ..cartographie.slam2d import GridMap
         cartes = []
         for m, L in zip(self.slam.maps, self.carte_depart):
             g = GridMap.__new__(GridMap)

@@ -25,6 +25,9 @@ import types
 import numpy as np
 
 ICI = os.path.dirname(os.path.abspath(__file__))
+RACINE = os.path.abspath(os.path.join(ICI, "..", "..", ".."))
+if RACINE not in sys.path:
+    sys.path.insert(0, RACINE)
 PILOTES = []
 
 
@@ -229,7 +232,7 @@ def main():
         if not a.garder_carte and os.path.exists(os.path.join(ICI, f)):
             os.remove(os.path.join(ICI, f))
     sys.path.insert(0, ICI)
-    import pilote_circuit
+    from covapsy.pilotage import pilote_circuit
     init0 = pilote_circuit.PiloteCircuit.__init__
 
     def init(self, *aa, **kw):
