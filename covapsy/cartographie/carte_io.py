@@ -44,6 +44,9 @@ def _png_gris(chemin, img):
 def sauver_carte(chemin_base, P, resolution, origin_xy):
     """Écrit chemin_base.png + chemin_base.yaml à partir de P[iy, ix]."""
     base = os.path.splitext(chemin_base)[0]
+    dossier = os.path.dirname(os.path.abspath(base))
+    if dossier:
+        os.makedirs(dossier, exist_ok=True)
     img = np.round(255.0 * (1.0 - np.clip(P, 0, 1))).astype(np.uint8)
     _png_gris(base + ".png", np.ascontiguousarray(np.flipud(img)))
     with open(base + ".yaml", "w", encoding="utf-8") as f:

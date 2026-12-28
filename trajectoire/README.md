@@ -19,18 +19,20 @@ trajectoire/
 ├── generer_circuit.py        # CLI génération de circuit synthétique
 ├── afficher_trajectoire.py   # CLI visualisation trajectoire + vitesse
 ├── diagnostic_carte.py       # CLI diagnostic carte / ligne centrale
-└── exemples/
-    ├── circuit.png
-    └── circuit.yaml
+├── exemples/
+│   ├── circuit.png
+│   └── circuit.yaml
+└── resultats/                # sorties générées (ignorées par Git, .gitkeep conservé)
 ```
 Le code réutilisable est dans `covapsy/` (planification, cartographie, outils).
 
 ## Utilisation
-    python generer_circuit.py                         # circuit.png + circuit.yaml
-    python trajectoire_optimale.py exemples/circuit.yaml       # trajectoire.csv
-    python afficher_trajectoire.py exemples/circuit.yaml trajectoire.csv
-    python afficher_trajectoire.py exemples/circuit.yaml trajectoire.csv --png apercu.png
-    python diagnostic_carte.py exemples/circuit.yaml --png diagnostic.png
+    python generer_circuit.py                         # resultats/circuit.png + .yaml
+    python trajectoire_optimale.py exemples/circuit.yaml
+        # -> resultats/trajectoire.csv et resultats/ligne_centrale.csv
+    python afficher_trajectoire.py exemples/circuit.yaml resultats/trajectoire.csv
+    python afficher_trajectoire.py exemples/circuit.yaml resultats/trajectoire.csv --png resultats/apercu.png
+    python diagnostic_carte.py exemples/circuit.yaml --png resultats/diagnostic.png
 
 Les paramètres par défaut de la voiture sont lus dans `config/tt02.yaml` (TT-02 mesurée).
 
@@ -47,9 +49,11 @@ Les paramètres par défaut de la voiture sont lus dans `config/tt02.yaml` (TT-0
    avec courbure et gradient évalués par abscisse curviligne. La faisabilité est vérifiée après
    coup (courbure, clearance carrosserie, orientation) ; une piste trop serrée produit un
    avertissement et un diagnostic au lieu d'une exception.
-4. **Vitesse** : v ≤ √(a_lat_max/|k|), puis passe avant (accélération moteur décroissante avec v)
-   et passe arrière (freinage), toutes deux limitées par l'ellipse d'adhérence
-   (a_long/a_max)² + (a_lat/a_lat_max)² ≤ 1. Circuit fermé : plusieurs tours enchaînés.
+4. **Vitesse** : v ≤ √(a_lat_max/|k|), limitée aussi par la vitesse de braquage
+   |dδ/dt| ≤ `vitesse_braquage_rad_s`, puis passes avant/arrière **itérées jusqu'à
+   convergence périodique**, avec accélération moteur décroissante, freinage et ellipse
+   d'adhérence (a_long/a_max)² + (a_lat/a_lat_max)² ≤ 1. Le profil est vérifié
+   après coup (`verifier_profil_vitesse`).
 5. **Braquage** : δ = atan(empattement · k) (modèle bicyclette).
 
 CSV : `s_m, x_m, y_m, cap_rad, courbure_1pm, braquage_deg, v_mps, a_long_mps2, a_lat_mps2, t_s`

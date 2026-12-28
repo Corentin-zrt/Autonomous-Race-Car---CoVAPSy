@@ -15,11 +15,13 @@ inconnu (gris). Option --bruit pour ajouter des imperfections type SLAM.
 
 import argparse
 import math
+import os
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.ndimage import distance_transform_edt
 
 from ..cartographie.carte_io import sauver_carte
+from ..config import RACINE
 
 # Points de contrôle de la ligne centrale (m), parcourus dans le sens
 # trigonométrique : longue ligne droite, épingle, chicane, courbes rapides.
@@ -75,7 +77,9 @@ def generer(largeur=1.0, epaisseur_mur=0.10, resolution=0.05, taille=20.0,
 
 def main():
     ap = argparse.ArgumentParser(description="Génère une carte de circuit RC")
-    ap.add_argument("--sortie", default="circuit", help="nom de base (png+yaml)")
+    ap.add_argument("--sortie",
+                    default=os.path.join(RACINE, "trajectoire", "resultats", "circuit"),
+                    help="nom de base (png+yaml)")
     ap.add_argument("--largeur", type=float, default=1.0, help="largeur de piste (m)")
     ap.add_argument("--resolution", type=float, default=0.05, help="m / cellule")
     ap.add_argument("--taille", type=float, default=20.0, help="côté de la carte (m)")

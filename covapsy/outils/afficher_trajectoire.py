@@ -12,6 +12,8 @@ Droite : vitesse et angle de braquage en fonction de l'abscisse curviligne.
 """
 
 import argparse
+import os
+
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
@@ -19,6 +21,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.colors import LinearSegmentedColormap
 
 from ..cartographie.carte_io import charger_carte, extent
+from ..config import RACINE
 
 # rampe séquentielle à une teinte (bleu clair -> bleu foncé) : lisible sur
 # fond blanc/gris et sans arc-en-ciel
@@ -36,7 +39,9 @@ def lire_csv(chemin):
 def main():
     ap = argparse.ArgumentParser(description="Trajectoire + vitesse sur la carte")
     ap.add_argument("carte")
-    ap.add_argument("csv", nargs="?", default="trajectoire.csv")
+    ap.add_argument("csv", nargs="?",
+                    default=os.path.join(RACINE, "trajectoire", "resultats",
+                                         "trajectoire.csv"))
     ap.add_argument("--png", help="enregistrer la figure dans ce fichier")
     a = ap.parse_args()
 

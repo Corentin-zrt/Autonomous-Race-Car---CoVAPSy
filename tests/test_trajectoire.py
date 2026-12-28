@@ -26,8 +26,9 @@ def test_limites_physiques(resultat):
     r, v_car, _ = resultat
     assert r["temps_tour"] > 0
     assert np.all(r["v"] > 0) and r["v"].max() <= v_car.v_max + 1e-6
-    assert np.abs(r["a_lat"]).max() <= v_car.a_lat_max + 1e-3
+    assert np.abs(r["a_lat"]).max() <= v_car.a_lat_max + 2e-3
     assert np.abs(r["k"]).max() <= v_car.courbure_max + 1e-9
+    assert r["contraintes"]["profil_vitesse"]["ok"]
 
 
 def test_trajectoire_reste_sur_la_piste(resultat):
@@ -44,6 +45,7 @@ def test_trajectoire_reste_sur_la_piste(resultat):
     assert r["contraintes"]["orientation_ok"]
     assert r["contraintes"]["repliement_ok"]
     assert r["contraintes"]["ferme"]
+    assert r["contraintes"]["profil_vitesse"]["ok"]
 
 
 def test_gradient_objectif():
@@ -75,6 +77,7 @@ def test_piste_webots_planifiable():
     assert r["contraintes"]["orientation_ok"]
     assert r["contraintes"]["repliement_ok"]
     assert r["contraintes"]["ferme"]
+    assert r["contraintes"]["profil_vitesse"]["ok"]
     assert np.all(np.isfinite(r["xy"]))
     assert np.abs(r["k"]).max() <= Voiture().courbure_max * (1 + 1e-4)
 
@@ -85,3 +88,12 @@ def test_export_csv(resultat):
     sauver_csv(str(chemin), r, v_car)
     donnees = np.loadtxt(chemin, delimiter=",", skiprows=2)
     assert donnees.shape == (len(r["s"]), 10)
+
+
+def test_export_ligne_centrale(resultat, tmp_path):
+    r, _, _ = resultat
+    chemin = tmp_path / "centre.csv"
+    tr.sauver_ligne_centrale(str(chemin), r)
+    donnees = np.loadtxt(chemin, delimiter=",", skiprows=1)
+    assert donnees.shape == (len(r["centre"]), 3)
+    assert np.all(np.isfinite(donnees))

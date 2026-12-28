@@ -18,6 +18,7 @@ from dataclasses import asdict
 import numpy as np
 
 from ..config import Voiture
+from .vitesse import profil_vitesse
 
 
 def braquage_max_ackermann_deg(voie=0.15, empattement=0.257, roue_max_rad=0.35,
@@ -184,35 +185,6 @@ def optimiser_trajectoire(C, N, w_g, w_d, lam=0.0, mu=0.05, iters=2000,
 
 
 # --------------------------------------------------------------------------
-# Profil de vitesse
-# --------------------------------------------------------------------------
-def profil_vitesse(k, ds, vc: Voiture, tours=3):
-    n = len(k)
-    kk = np.tile(np.abs(k), tours)
-    dd = np.tile(ds, tours)
-    v = np.minimum(vc.v_max, np.sqrt(vc.a_lat_max / np.maximum(kk, 1e-9)))
-    # épingles plus serrées que le braquage de planification : on passe lentement
-    # pour que la direction atteigne sa butée (et on y arrive déjà lent)
-    v = np.where(kk > vc.courbure_max, np.minimum(v, vc.v_braquage_sature), v)
-
-    def a_dispo(vi, ki, a_max):
-        r = (vi * vi * ki) / vc.a_lat_max
-        return a_max * math.sqrt(max(0.0, 1.0 - min(r, 1.0) ** 2))
-
-    for i in range(len(v) - 1):
-        a = a_dispo(v[i], kk[i], vc.a_acc_max * max(0.0, 1 - v[i] / vc.v_max))
-        v[i + 1] = min(v[i + 1], math.sqrt(v[i] ** 2 + 2 * a * dd[i]))
-    for i in range(len(v) - 1, 0, -1):
-        a = a_dispo(v[i], kk[i], vc.a_frein_max)
-        v[i - 1] = min(v[i - 1], math.sqrt(v[i] ** 2 + 2 * a * dd[i - 1]))
-    m = tours // 2
-    v = v[m * n:(m + 1) * n]
-    v2 = np.roll(v, -1)
-    dt = 2 * ds / (v + v2)
-    return v, (v2 ** 2 - v ** 2) / (2 * ds), v * v * k, \
-        np.r_[0, np.cumsum(dt)[:-1]], float(dt.sum())
-
-
 def geometrie(chemin, pas):
     p = reechantillonner(lisser(reechantillonner(chemin, pas / 2), 1.0), pas)
     k = lisser(courbure(p), 1.0)

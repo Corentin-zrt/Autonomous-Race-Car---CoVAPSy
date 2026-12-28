@@ -16,12 +16,12 @@ d'occupation (format de carte_io.py / slam2d.py).
    explicite |κ_i| <= tan(braquage_max) / empattement (SLSQP, courbure et
    gradient évalués par abscisse curviligne). Si la piste est trop serrée pour
    la voiture, la meilleure solution est renvoyée avec un diagnostic.
-4. Profil de vitesse (modèle "g-g", ellipse d'adhérence) :
-   - v <= sqrt(a_lat_max / |k|)  (adhérence latérale) et v <= v_max ;
-   - passe avant : accélération moteur a_acc(v) = a_acc_max (1 - v / v_max),
-     réduite par l'ellipse sqrt(1 - (a_lat / a_lat_max)^2) ;
-   - passe arrière : freinage a_frein_max, même ellipse ;
-   - circuit fermé : on enchaîne plusieurs tours et on garde celui du milieu.
+4. Profil de vitesse (modèle "g-g", ellipse d'adhérence, boucle fermée) :
+   - v <= sqrt(a_lat_max / |k|) et v <= v_max ;
+   - limitation par la vitesse de braquage |d(delta)/dt| <= omega_braquage ;
+   - passes avant/arrière itérées jusqu'à convergence périodique ;
+   - ellipse d'adhérence sur accélération moteur décroissante et freinage ;
+   - contrôle final des limites physiques.
 5. Sortie CSV : s, x, y, cap, courbure, braquage, v, a_long, a_lat, t.
 
     python trajectoire_optimale.py exemples/circuit.yaml
@@ -30,6 +30,7 @@ d'occupation (format de carte_io.py / slam2d.py).
 
 import argparse
 import math
+import os
 from dataclasses import asdict
 
 import numpy as np
@@ -38,8 +39,9 @@ from scipy.optimize import lsq_linear, minimize
 from ..cartographie.carte import (analyser_carte, clearance_carrosserie,
                                   echantillonner_champ)
 from ..cartographie.carte_io import charger_carte
-from ..config import Voiture
+from ..config import RACINE, Voiture
 from ..geometrie import aire_signee, courbure_arc, courbure_triplet
+from .vitesse import profil_vitesse, verifier_profil_vitesse
 
 
 # --------------------------------------------------------------------------
@@ -200,38 +202,6 @@ def geometrie(chemin, pas=None):
 
 
 # --------------------------------------------------------------------------
-# 4. Profil de vitesse
-# --------------------------------------------------------------------------
-def profil_vitesse(k, ds, v_car: Voiture, tours=3):
-    n = len(k)
-    kk = np.tile(np.abs(k), tours)
-    dd = np.tile(ds, tours)
-    v_lim = np.minimum(v_car.v_max, np.sqrt(v_car.a_lat_max / np.maximum(kk, 1e-9)))
-
-    def a_dispo(v, ki, a_max):
-        r = (v * v * ki) / v_car.a_lat_max
-        return a_max * math.sqrt(max(0.0, 1.0 - min(r, 1.0) ** 2))
-
-    v = v_lim.copy()
-    # passe avant (accélération)
-    for i in range(len(v) - 1):
-        a = a_dispo(v[i], kk[i], v_car.a_acc_max * (1 - v[i] / v_car.v_max))
-        v[i + 1] = min(v[i + 1], math.sqrt(v[i] ** 2 + 2 * a * dd[i]))
-    # passe arrière (freinage)
-    for i in range(len(v) - 1, 0, -1):
-        a = a_dispo(v[i], kk[i], v_car.a_frein_max)
-        v[i - 1] = min(v[i - 1], math.sqrt(v[i] ** 2 + 2 * a * dd[i - 1]))
-    m = tours // 2
-    v = v[m * n:(m + 1) * n]
-    v_suiv = np.roll(v, -1)
-    a_long = (v_suiv ** 2 - v ** 2) / (2 * ds)
-    a_lat = v * v * k
-    dt = 2 * ds / (v + v_suiv)
-    t = np.r_[0, np.cumsum(dt)[:-1]]
-    return v, a_long, a_lat, t, float(dt.sum())
-
-
-# --------------------------------------------------------------------------
 def verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture,
                          tol_courbure=1e-4, C=None, a=None):
     """Contrôles de faisabilité de la trajectoire finale."""
@@ -284,6 +254,8 @@ def calculer(chemin_carte, voiture=Voiture(), pas=0.10, lam=0.01,
     controles = verifier_trajectoire(Pt, cap, k, infos, res, origine, voiture,
                                      C=C, a=a)
     controles["optimisation"] = opt
+    controles["profil_vitesse"] = verifier_profil_vitesse(
+        k, ds, v, a_long, a_lat, voiture)
 
     print(f"  contrainte courbure |k| <= {controles['courbure_max']:.3f} 1/m "
           f"(R_min >= {controles['R_min_theorique']:.2f} m) : "
@@ -304,6 +276,11 @@ def calculer(chemin_carte, voiture=Voiture(), pas=0.10, lam=0.01,
         print("ATTENTION : la trajectoire se replie (décalage trop grand dans un virage)")
     if not controles["ferme"]:
         print("ATTENTION : interruption ou trou anormal dans la trajectoire")
+    pv = controles["profil_vitesse"]
+    print(f"  profil vitesse : v max {pv['v_max']:.2f} m/s, "
+          f"|a_lat| max {pv['a_lat_max']:.2f} m/s², "
+          f"a_long [{pv['a_long_min']:+.2f}, {pv['a_long_max']:+.2f}] m/s² -> "
+          f"{'OK' if pv['ok'] else 'LIMITES DÉPASSÉES'}")
 
     total = float(s[-1] + ds[-1])
     return dict(
@@ -317,7 +294,14 @@ def calculer(chemin_carte, voiture=Voiture(), pas=0.10, lam=0.01,
     )
 
 
+def _preparer_dossier(chemin):
+    dossier = os.path.dirname(os.path.abspath(chemin))
+    if dossier:
+        os.makedirs(dossier, exist_ok=True)
+
+
 def sauver_csv(chemin, r, voiture):
+    _preparer_dossier(chemin)
     entete = ("# temps_tour_s={:.3f} lambda={} {}\n".format(
         r["temps_tour"], r["lam"],
         " ".join(f"{k}={v}" for k, v in asdict(voiture).items())))
@@ -331,10 +315,28 @@ def sauver_csv(chemin, r, voiture):
         np.savetxt(f, cols, delimiter=",", fmt="%.5f")
 
 
+def sauver_ligne_centrale(chemin, r):
+    """Sauvegarde la ligne centrale (trajectoire du milieu) en CSV."""
+    _preparer_dossier(chemin)
+    C = np.asarray(r["centre"], float)
+    Q = np.vstack([C, C[:1]])
+    ds = np.hypot(*np.diff(Q, axis=0).T)
+    s = np.r_[0.0, np.cumsum(ds)[:-1]]
+    with open(chemin, "w", encoding="utf-8") as f:
+        f.write("s_m,x_m,y_m\n")
+        np.savetxt(f, np.column_stack([s, C[:, 0], C[:, 1]]),
+                   delimiter=",", fmt="%.5f")
+
+
 def main():
+    dossier_resultats = os.path.join(RACINE, "trajectoire", "resultats")
     ap = argparse.ArgumentParser(description="Trajectoire et vitesse optimales")
     ap.add_argument("carte", help="carte .yaml (ou .png à côté d'un .yaml)")
-    ap.add_argument("--sortie", default="trajectoire.csv")
+    ap.add_argument("--sortie",
+                    default=os.path.join(dossier_resultats, "trajectoire.csv"))
+    ap.add_argument("--sortie-centre",
+                    default=os.path.join(dossier_resultats, "ligne_centrale.csv"),
+                    help="CSV de la ligne centrale (trajectoire du milieu)")
     ap.add_argument("--pas", type=float, default=0.10, help="pas de discrétisation (m)")
     d = Voiture()
     for nom, val in asdict(d).items():
@@ -346,10 +348,12 @@ def main():
           f"v_max {voiture.v_max} m/s, a_lat_max {voiture.a_lat_max} m/s²")
     r = calculer(a.carte, voiture, pas=a.pas)
     sauver_csv(a.sortie, r, voiture)
+    sauver_ligne_centrale(a.sortie_centre, r)
     print(f"Meilleure trajectoire : lambda={r['lam']}, temps au tour "
           f"{r['temps_tour']:.2f} s, longueur {r['longueur']:.1f} m, "
           f"v moy {r['longueur']/r['temps_tour']:.2f} m/s, "
           f"v min/max {r['v'].min():.2f}/{r['v'].max():.2f} m/s -> {a.sortie}")
+    print(f"Ligne centrale -> {a.sortie_centre}")
 
 
 if __name__ == "__main__":
