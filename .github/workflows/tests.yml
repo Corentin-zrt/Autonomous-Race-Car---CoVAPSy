@@ -11,5 +11,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy scipy matplotlib pytest
+      - run: pip install numpy scipy matplotlib pytest pyzmq
       - run: pytest -q
+      - run: python -m compileall -q covapsy simulateur/controllers/controller_jaune lidar trajectoire

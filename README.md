@@ -21,6 +21,8 @@ pour la course [CoVAPSy](https://ajuton-ens.github.io/CourseVoituresAutonomesSac
 | Lidar + SLAM | `python lidar/hokuyo_live.py` | [lidar/README.md](lidar/README.md) |
 | Trajectoire optimale | `python trajectoire/trajectoire_optimale.py trajectoire/exemples/circuit.yaml` | [trajectoire/README.md](trajectoire/README.md) |
 | Simulation | `simulateur/worlds/Piste_CoVAPSy_2023b.wbt` (Webots) | [simulateur/README.md](simulateur/README.md) |
+| Analyse d'un run | `python trajectoire/analyser_run.py run.npz --png analyse.png` | — |
+| Architecture & choix | [`docs/architecture_et_choix.pdf`](docs/architecture_et_choix.pdf) | — |
 
 ## Installation
 Python ≥ 3.10.
