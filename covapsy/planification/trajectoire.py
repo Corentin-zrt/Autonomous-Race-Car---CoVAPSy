@@ -146,19 +146,21 @@ def optimiser_trajectoire(C, N, w_g, w_d, lam=0.01, mu=0.05, voiture=None,
                 J[i, j] = -2.0 * k[i] * ((kp - k[i]) / eps) / (kmax * kmax)
         return J
 
-    # Départ : ligne centrale ou solution moindres carrés, le moins courbé.
+    # La solution moindres carrés est l'optimum exact de l'objectif sous les
+    # seules bornes latérales. Si elle respecte aussi la courbure, c'est
+    # l'optimum contraint : il ne faut pas revenir à la ligne centrale.
     a_zero = np.zeros(n)
     k_zero = courbure_arc(C)
     a_lsq = _solution_lsq(C, N, w_g, w_d, lam, mu)
     k_lsq = courbure_arc(chemin(a_lsq))
-    if np.abs(k_lsq).max() < np.abs(k_zero).max():
-        a0, k0 = a_lsq, k_lsq
+    if np.abs(k_lsq).max() <= kmax:
+        a_final, k_final = a_lsq, k_lsq
+        infos = dict(ok=True, iter=0, methode="lsq",
+                     max_courbure=float(np.abs(k_final).max()),
+                     message="optimum moindres carrés faisable")
     else:
-        a0, k0 = a_zero, k_zero
-    if np.abs(k0).max() <= kmax:
-        a_final, infos = a0, dict(ok=True, iter=0, methode="initial",
-                                  max_courbure=float(np.abs(k0).max()))
-    else:
+        # Départ sur la ligne centrale (ou la solution la moins courbée).
+        a0, k0 = (a_zero, k_zero) if np.abs(k_zero).max() <= np.abs(k_lsq).max() else (a_lsq, k_lsq)
         res = minimize(
             objectif, a0, jac=gradient, method="SLSQP",
             bounds=list(zip(lo, hi)),

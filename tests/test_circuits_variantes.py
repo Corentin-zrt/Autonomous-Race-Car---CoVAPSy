@@ -44,6 +44,9 @@ def test_planification_ovale():
     assert r["contraintes"]["courbure_ok"]
     assert r["contraintes"]["profil_vitesse"]["ok"]
     assert r["clearance_carrosserie"] > 0.0
+    # la trajectoire optimale ne doit pas être confondue avec la ligne centrale
+    d = np.hypot(*(r["xy"] - r["centre"]).T)
+    assert d.max() > 0.05
 
 
 def test_variante_bruitee():
