@@ -32,7 +32,7 @@ slam:
 
 cartographie:
   vitesse_max: 1.2          # m/s pendant le tour de cartographie
-  tours_ftg: 2              # tours en Follow The Gap avant la trajectoire
+  tours_ftg: 1              # tour(s) en Follow The Gap avant la trajectoire
   rayon_ligne: 0.8          # m, rayon de passage au départ
   dist_tour_min: 8.0        # m
   rayon_retour: 3.0         # m

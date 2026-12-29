@@ -93,7 +93,13 @@ def choisir_gap(donnees_lidar, largeur_voiture=0.20, marge=0.18,
     front = np.abs(angles) <= 10.0
     d_front = float(np.percentile(d[front], 15)) if front.any() else d_avant
     d_secu = min(d_avant, d_front)
-    vitesse = max(0.15, min(0.9 * vitesse_max, 0.70 * d_secu - 0.60))
+    # Loi de vitesse : base prudente près des murs, avec un gain sur les
+    # lignes droites dégagées (clearance suffisante et faible braquage).
+    base = min(vitesse_max, 0.70 * d_secu - 0.60)
+    # La demande de braquage ralentit les virages serrés ; sur les lignes
+    # droites (angle faible) la vitesse de base est conservée.
+    f_angle = max(0.55, 1.0 - 0.45 * min(abs(angle) / 45.0, 1.0))
+    vitesse = max(0.15, min(vitesse_max, base * f_angle))
     infos = dict(gap=meilleur, d_min=meilleur["d_min"],
                  d_max=meilleur["d_max"], d_front=d_front)
     return angle, vitesse, infos
