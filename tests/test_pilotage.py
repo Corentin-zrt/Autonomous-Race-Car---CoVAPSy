@@ -78,3 +78,21 @@ def test_calcul_non_bloquant(tmp_path, monkeypatch):
     assert p.traj is not None
     assert len(p.traj["xy"]) == n
     assert p.suivi is not None
+
+
+def test_calcul_synchrone_deterministe(tmp_path, monkeypatch):
+    p = PiloteCircuit(str(tmp_path), reutiliser=False)
+    n = 40
+    a = np.linspace(0.0, 2 * math.pi, n, endpoint=False)
+    xy = np.column_stack([2.0 * np.cos(a), 2.0 * np.sin(a)])
+    ds = np.hypot(*np.diff(np.vstack([xy, xy[:1]]), axis=0).T)
+    s = np.r_[0.0, np.cumsum(ds)[:-1]]
+    fake = dict(xy=xy, v=np.full(n, 1.0), s=s, cap=a + math.pi / 2,
+                k=np.full(n, 0.5), temps_tour=10.0)
+    monkeypatch.setenv("PSC_CALC_SYNC", "1")
+    monkeypatch.setattr(p, "_calculer_et_sauver", lambda *a, **k: fake)
+    assert p.demarrer_calcul()
+    assert not p.calcul_en_cours          # le calcul a ete execute de facon bloquante
+    assert p.calcul_pret()
+    assert p.phase == COURSE
+    assert p.traj is not None

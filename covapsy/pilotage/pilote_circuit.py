@@ -465,6 +465,18 @@ class PiloteCircuit:
             except Exception as e:                  # noqa: BLE001
                 self._calcul_erreur = e
 
+        if os.environ.get("PSC_CALC_SYNC", "0") == "1":
+            # mode benchmark déterministe : calcul bloquant, résultat appliqué
+            # au prochain appel de calcul_pret()
+            try:
+                r = self._calculer_et_sauver(P, res, origin, chemin, voiture,
+                                             maps_L, dossier)
+                self._calcul_resultat = (r, P, origin, n_map, res)
+            except Exception as e:                  # noqa: BLE001
+                self._calcul_erreur = e
+            self._calcul_thread = None
+            self.message = "calcul de trajectoire terminé (synchrone)"
+            return True
         self._calcul_thread = threading.Thread(target=travail, daemon=True)
         self._calcul_thread.start()
         self.message = "calcul de trajectoire en cours..."
@@ -472,10 +484,15 @@ class PiloteCircuit:
 
     def calcul_pret(self):
         """À appeler dans la boucle : applique le résultat quand il est prêt."""
-        if self._calcul_thread is None or self._calcul_thread.is_alive():
+        if self._calcul_thread is not None and self._calcul_thread.is_alive():
             return False
-        self._calcul_thread.join(timeout=0)
-        self._calcul_thread = None
+        if (self._calcul_thread is None
+                and self._calcul_resultat is None
+                and self._calcul_erreur is None):
+            return False
+        if self._calcul_thread is not None:
+            self._calcul_thread.join(timeout=0)
+            self._calcul_thread = None
         if self._calcul_erreur is not None:
             self.message = f"échec du calcul : {self._calcul_erreur}"
             self._calcul_erreur = None

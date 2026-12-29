@@ -360,6 +360,10 @@ def construire_pdf(resultat):
             "L'objectif minimise courbure + longueur + lissage du décalage, sous la contrainte "
             "explicite |κ_i| ≤ tan(δ_max) / empattement (résolue par SLSQP, courbure en abscisse curviligne).",
             "",
+            "Le planificateur PC `trajectoire_optimale.py` utilise ce solveur SLSQP sous contrainte. "
+            "Le contrôleur Webots embarque la version numpy `trajectoire_np.py` (ADMM/IRLS, sans scipy) ; "
+            "les deux partagent la configuration TT-02, le profil de vitesse et les diagnostics de validation.",
+            "",
             "La validation finale vérifie : courbure maximale, clearance carrosserie, orientation, "
             "fermeture et absence de repliement. Une piste trop serrée ne lève plus d'exception : "
             "la meilleure solution est renvoyée avec un diagnostic exploitable.",
@@ -395,7 +399,8 @@ def construire_pdf(resultat):
         _page(pdf, "7. Pilotage, machine à états et sécurité", [
             "Le pilotage est explicite : CARTOGRAPHIE → CALCUL → COURSE → SECOURS, avec transitions "
             "autorisées et historique. Le calcul lourd de trajectoire tourne dans un thread non bloquant ; "
-            "la voiture est arrêtée pendant CALCUL et la simulation continue.",
+            "la voiture est arrêtée pendant CALCUL et la simulation continue. Pour les benchmarks, "
+            "PSC_CALC_SYNC=1 rend le calcul bloquant et reproductible.",
             "",
             "Le suivi projette la voiture sur les segments dans une fenêtre en abscisse curviligne "
             "autour de la progression précédente : cela évite de sauter sur la branche voisine d'une épingle.",
@@ -423,7 +428,8 @@ def construire_pdf(resultat):
             "",
             "L'outil analyser_run.py résume un run (vitesses, erreurs latérales/cap, score, TTC, temps "
             "au tour) et génère une figure. Les tests couvrent configuration, cartes, trajectoire, "
-            "vitesse, SLAM/localisation, matériel, pilotage, télémétrie et CLI.",
+            "vitesse, SLAM/localisation, matériel, pilotage, télémétrie et CLI. La documentation "
+            "distingue explicitement le planificateur PC (SLSQP) et le planificateur Webots (numpy).",
             "",
             "Tests locaux : pytest vert ; CI GitHub Actions installe numpy scipy matplotlib pyzmq pytest "
             "et vérifie aussi la compilation du noyau.",

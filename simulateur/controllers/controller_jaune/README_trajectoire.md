@@ -8,22 +8,27 @@ pyqtgraph et PyQt6 facultatifs, pour l'interface de télémétrie).
 2. **Tour de cartographie** : la voiture roule en Follow The Gap (≤ 1,2 m/s) pendant que le SLAM
    construit la carte. Quand elle revient au départ, la boucle est fermée (la dérive est corrigée
    et la carte reconstruite).
-3. **Calcul** (quelques secondes, simulation figée) : trajectoire optimale + profil de vitesse.
-   Fichiers écrits ici : `carte_slam.png/.yaml` (même format que PSC/trajectoire),
-   `carte_slam.npz`, `trajectoire_course.csv`, `apercu_trajectoire.png`.
+3. **Calcul** (quelques secondes, dans un thread non bloquant ; la voiture est arrêtée) :
+   trajectoire optimale + profil de vitesse. Pour un benchmark déterministe, `PSC_CALC_SYNC=1`
+   rend le calcul bloquant. Fichiers écrits ici : `carte_slam.png/.yaml` (même format que
+   `trajectoire/`), `carte_slam.npz`, `trajectoire_course.csv`, `apercu_trajectoire.png`.
 4. **Course** : localisation sur la carte (scan matching + odométrie), suivi de la trajectoire en
-   pure pursuit, vitesse = profil optimal × facteur (0,8 au départ).
+   pure pursuit, vitesse = profil optimal × facteur (1,0 par défaut, réglable par `PSC_FACTEUR`
+   ou les touches P/M).
 
 Touches : **A** auto, **N** stop, **P/M** facteur de vitesse ±0,1, **C** refaire la cartographie
 (la position actuelle devient l'origine).
 
-Au run suivant, la carte et la trajectoire sont rechargées (`REUTILISER_CARTE = True`) : la voiture
-part directement en course. Cela suppose qu'elle démarre au même endroit (reset de la simulation).
+Au lancement, la carte et la trajectoire sont refaites (`REUTILISER_CARTE = False`) : la voiture
+recommence la cartographie. Pour recharger une carte/trajectoire existante, passer
+`REUTILISER_CARTE = True` dans `controller_jaune.py` (il faut alors démarrer au même endroit).
 Si la localisation est perdue, la voiture repasse en Follow The Gap jusqu'à se relocaliser.
-En course, l'arrêt TTC ne se déclenche qu'en urgence (TTC < 0,4 s ou obstacle à < 35 cm).
+En course, il n'y a pas d'arrêt automatique sur le TTC : la télémétrie calcule le TTC, et un
+obstacle hors carte détecté déclenche un évitement temporaire en Follow The Gap. La détection
+ignore les cellules inconnues de la carte et demande une persistance sur deux scans.
 
 Pour voir le résultat avec les outils PSC :
-`python PSC/trajectoire/afficher_trajectoire.py carte_slam.yaml trajectoire_course.csv`
+`python trajectoire/afficher_trajectoire.py carte_slam.yaml trajectoire_course.csv`
 
 ## Fichiers
 | Fichier | Rôle |
