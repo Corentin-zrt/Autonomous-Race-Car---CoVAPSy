@@ -38,6 +38,59 @@ def masque_couloir(pts, vitesse_m_s, portee_base=0.5, portee_vitesse=0.8,
             & (np.abs(pts[:, 1]) < demi_largeur))
 
 
+def compter_obstacles_couloir(pts, pose, carte, vitesse_m_s,
+                              seuil_vraisemblance=0.3,
+                              seuil_connu=0.5, **kw):
+    """Compte les impacts du couloir frontal qui sont des obstacles réels.
+
+    Un impact n'est retenu que s'il tombe dans une cellule **connue** de la
+    carte et hors d'un mur cartographié. Les cellules inconnues (bords de
+    carte, zones non explorées, SLAM incomplet) sont ignorées : c'est ce qui
+    provoquait les faux obstacles sur Piste_PSC_1.
+    """
+    if pts is None or not len(pts):
+        return 0, np.zeros(0, bool)
+    pts = np.asarray(pts, float)
+    m = masque_couloir(pts, vitesse_m_s, **kw)
+    if not m.any():
+        return 0, m
+    x, y, th = pose
+    c, s_ = np.cos(th), np.sin(th)
+    p = pts[m]
+    w = np.column_stack([x + c * p[:, 0] - s_ * p[:, 1],
+                         y + s_ * p[:, 0] + c * p[:, 1]])
+    M, _, _ = carte.interp(w)
+    if hasattr(carte, "interp_connu"):
+        connu = carte.interp_connu(w)
+    else:
+        connu = np.ones(len(w), bool)
+    obstacles = (M < seuil_vraisemblance) & (connu > seuil_connu)
+    return int(np.sum(obstacles)), m
+
+
+class DetecteurObstacle:
+    """Filtre temporel : exige plusieurs détections rapprochées."""
+
+    def __init__(self, seuil_points=4, nb_detections=2, fenetre_s=0.5):
+        self.seuil_points = int(seuil_points)
+        self.nb_detections = int(nb_detections)
+        self.fenetre_s = float(fenetre_s)
+        self.detections = []
+        self.actif = False
+
+    def maj(self, temps_s, n_points):
+        self.detections = [t for t in self.detections
+                           if temps_s - t <= self.fenetre_s]
+        if n_points >= self.seuil_points:
+            self.detections.append(float(temps_s))
+        self.actif = len(self.detections) >= self.nb_detections
+        return self.actif
+
+    def reinitialiser(self):
+        self.detections = []
+        self.actif = False
+
+
 class ChienDeGarde:
     """Watchdog simple : appelle une action d'arrêt si le contrôleur ne le nourrit plus."""
 

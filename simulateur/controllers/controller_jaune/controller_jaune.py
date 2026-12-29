@@ -35,7 +35,8 @@ from covapsy.pilotage.pilote_circuit import (PiloteCircuit, CARTOGRAPHIE,
                                              CALCUL, COURSE, SECOURS)
 from covapsy.capteurs.lidar_tournant import LidarTournant
 from covapsy.capteurs.scan import points_depuis_polaire
-from covapsy.pilotage.securite import distance_frontale, masque_couloir
+from covapsy.pilotage.securite import (distance_frontale, masque_couloir,
+                                       compter_obstacles_couloir, DetecteurObstacle)
 
 CFG = charger_config()
 from carte_live import CarteLive
@@ -265,18 +266,14 @@ def verifier_convention(brut):
 
 def obstacle_devant(pts, v):
     """Nombre d'impacts lidar dans un couloir devant la voiture qui ne sont
-    pas des murs de la carte figee (autre voiture, objet deplace...)."""
-    if pts is None or not len(pts):
-        return 0
-    m = masque_couloir(pts, v)
-    if not m.any():
-        return 0
-    x, y, th = pilote.pose
-    c, s_ = math.cos(th), math.sin(th)
-    p = pts[m]
-    w = np.column_stack([x + c * p[:, 0] - s_ * p[:, 1], y + s_ * p[:, 0] + c * p[:, 1]])
-    M, _, _ = pilote.slam.lisses()[0].interp(w)
-    return int(np.sum(M < 0.3))
+    pas des murs de la carte figée (autre voiture, objet déplacé...).
+
+    Les cellules inconnues de la carte sont ignorées : seuls les impacts dans
+    une zone connue et hors mur sont comptés.
+    """
+    n, _ = compter_obstacles_couloir(pts, pilote.pose,
+                                     pilote.slam.lisses()[0], v)
+    return n
 
 
 _odo = {"enc": None, "v": 0.0}
@@ -365,6 +362,8 @@ diag_fin = []      # par pas de simulation, 1500 pas sur la trajectoire
 evitement_jusqua = -1.0
 en_evitement = False
 calcul_attente = None   # None | "initial" | "ftg" : contexte du calcul asynchrone
+detecteur_obstacle = DetecteurObstacle(seuil_points=4, nb_detections=2,
+                                       fenetre_s=0.5)
 
 telemetrie = Telemetrie(pilote, basicTimeStep / 1000.0, maxangle_degre)
 
@@ -467,11 +466,13 @@ while driver.step() != -1:
         telemetrie.scan(temps_s, pts_scan, N_LIDAR)
         if sur_trajectoire and pilote.phase == COURSE:
             n_obs = obstacle_devant(pts_scan, vitesse_mesuree_m_s)
-            if n_obs >= 4:
+            if detecteur_obstacle.maj(temps_s, n_obs):
                 if temps_s >= evitement_jusqua:
                     journal(f"[pilote] obstacle hors carte devant ({n_obs} points) "
                             "-> evitement en Follow The Gap")
                 evitement_jusqua = temps_s + 0.6
+        else:
+            detecteur_obstacle.reinitialiser()
         if modeAuto:
             diag_course.append([temps_s, vitesse_mesuree_m_s,
                                 -driver.getSteeringAngle(), *pilote.pose,

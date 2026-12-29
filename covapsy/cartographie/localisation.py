@@ -32,6 +32,9 @@ class CarteLisse:
         occ = np.clip((g.probability() - 0.5) * 2.0, 0.0, 1.0)
         b, c0 = flou(occ, sigma)
         self.M = np.clip(b / c0, 0.0, 1.0)      # un mur continu vaut ~1
+        # Masque des cellules connues (L != 0) : indispensable pour ne pas
+        # confondre une zone inconnue avec un obstacle.
+        self.K = (np.abs(g.L.astype(float)) > 0.05).astype(float)
         self._transform = ScanMatchingSLAM._transform
 
     def interp(self, pts):
@@ -52,6 +55,25 @@ class CarteLisse:
         dMx[~ok] = 0.0
         dMy[~ok] = 0.0
         return M, dMx, dMy
+
+    def interp_connu(self, pts):
+        """Interpolation bilinéaire du masque de cellules connues (0..1)."""
+        pts = np.atleast_2d(np.asarray(pts, float))
+        if not len(pts):
+            return np.zeros(0)
+        u = (pts[:, 0] - self.origin) / self.res - 0.5
+        v = (pts[:, 1] - self.origin) / self.res - 0.5
+        x0 = np.floor(u).astype(np.int64)
+        y0 = np.floor(v).astype(np.int64)
+        ok = (x0 >= 0) & (y0 >= 0) & (x0 < self.n - 1) & (y0 < self.n - 1)
+        x0 = np.clip(x0, 0, self.n - 2)
+        y0 = np.clip(y0, 0, self.n - 2)
+        fx, fy = u - x0, v - y0
+        m00, m10 = self.K[y0, x0], self.K[y0, x0 + 1]
+        m01, m11 = self.K[y0 + 1, x0], self.K[y0 + 1, x0 + 1]
+        K = (1 - fy) * ((1 - fx) * m00 + fx * m10) + fy * ((1 - fx) * m01 + fx * m11)
+        K[~ok] = 0.0
+        return K
 
 
 class Localisateur:
