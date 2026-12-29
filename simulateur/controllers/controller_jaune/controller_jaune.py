@@ -37,6 +37,7 @@ from covapsy.capteurs.lidar_tournant import LidarTournant
 from covapsy.capteurs.scan import points_depuis_polaire
 from covapsy.pilotage.securite import (distance_frontale, masque_couloir,
                                        compter_obstacles_couloir, DetecteurObstacle)
+from covapsy.pilotage.exploration import choisir_gap
 
 CFG = charger_config()
 from carte_live import CarteLive
@@ -164,20 +165,15 @@ def set_direction_degre(angle_degre):
 
 
 def follow_the_gap(donnees_lidar):
-    """donnees_lidar : distances en m, indice i = angle +i deg (0 devant, > 0 a
-    gauche). Renvoie (angle_degre, vitesse_m_s) : moyenne des angles ponderee
-    par la distance^2 (on braque vers la ou c'est le plus degage), vitesse
-    proportionnelle a la distance devant."""
-    poids = donnees_lidar ** 2
-    poids[90:270] = 0.0          # demi-plan avant seulement
-    # vraie moyenne ponderee (avant : somme des distances au denominateur,
-    # gain 2 a 4 fois trop fort, masque par la direction molle du pas 32 ms)
-    somme_poids = np.sum(poids)
-    if somme_poids <= 0:
-        return 0.0, 0.5
-    angle_degre = np.sum(ANGLESFTG * poids) / somme_poids
-    vitesse_m_s = 0.9 * donnees_lidar[0]
-    return angle_degre, vitesse_m_s
+    """Follow The Gap robuste : choisit le gap libre le plus sûr.
+
+    donnees_lidar : distances en m, indice i = angle +i deg (0 devant,
+    > 0 à gauche). Renvoie (angle_degre, vitesse_m_s).
+    """
+    angle, vitesse, _ = choisir_gap(
+        donnees_lidar, largeur_voiture=VOITURE.largeur,
+        marge=VOITURE.marge, vitesse_max=VITESSE_CARTOGRAPHIE_MAX)
+    return angle, vitesse
 
 
 # ----------------------------------------------------------------------
@@ -307,19 +303,17 @@ def vitesse_odometrie(dt):
 
 
 def conduite_follow_the_gap(vitesse_max):
-    """Follow The Gap simplifie, vitesse plafonnee pendant la cartographie."""
+    """Follow The Gap robuste, vitesse plafonnée pendant la cartographie."""
     global dernier_ftg
     donnees_lidar = np.asarray(tableau_lidar_mm, dtype=float) / 1000.0
-    angle_degre, vitesse_m_s = follow_the_gap(donnees_lidar)
+    angle_degre, vitesse_m_s, infos = choisir_gap(
+        donnees_lidar, largeur_voiture=VOITURE.largeur,
+        marge=VOITURE.marge, vitesse_max=vitesse_max)
     dernier_ftg = (angle_degre, vitesse_m_s)
-    # tableau : angle > 0 = gauche, et set_direction_degre(> 0) braque a gauche
-    # (dans setCommands(-angle, v), le signe - correspond a la convention
-    # Webots, ou un angle de braquage > 0 tourne a droite)
+    # tableau : angle > 0 = gauche, set_direction_degre(> 0) braque à gauche
     set_direction_degre(angle_degre)
-    # la direction n'atteint sa butee qu'a basse vitesse (~10 deg a 1 m/s) :
-    # on ralentit des que le virage demande beaucoup de braquage, sinon la
-    # voiture entre trop vite dans les epingles et part large (mur exterieur)
-    vitesse_m_s *= 1.0 - 0.5 * min(abs(angle_degre) / maxangle_degre, 1.0)
+    # ralentissement supplémentaire quand le braquage demandé est important
+    vitesse_m_s *= 1.0 - 0.30 * min(abs(angle_degre) / maxangle_degre, 1.0)
     set_vitesse_m_s(min(vitesse_m_s, vitesse_max))
 
 
