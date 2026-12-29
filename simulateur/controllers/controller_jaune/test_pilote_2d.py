@@ -15,6 +15,7 @@ Le départ est placé sur la ligne droite du bas, sens trigonométrique.
 """
 
 import argparse
+import json
 import math
 import os
 import runpy
@@ -220,6 +221,7 @@ def main():
                     help="réutiliser carte_slam.npz / trajectoire_course.csv")
     ap.add_argument("--telemetrie", action="store_true",
                     help="ouvre l'interface et tourne en temps réel")
+    ap.add_argument("--json", help="écrire un résumé chiffré JSON à ce chemin")
     a = ap.parse_args()
     if not a.telemetrie:
         os.environ.setdefault("PSC_TELEMETRIE", "0")
@@ -259,8 +261,41 @@ def main():
     # temps des tours en course (passage près du départ)
     pres = np.hypot(h[:, 1] - a.x0, h[:, 2] - a.y0) < 0.4
     t_pass = h[1:, 0][pres[1:] & ~pres[:-1]]
+    temps_tours = np.diff(t_pass)
     print("passages au départ (s) :", np.round(t_pass, 2))
-    print("temps des tours :", np.round(np.diff(t_pass), 2))
+    print("temps des tours :", np.round(temps_tours, 2))
+
+    if a.json:
+        loc = {}
+        n_ph = len(ph)
+        off = len(h) - n_ph
+        for nom in sorted(set(str(x) for x in ph)):
+            m = ph == nom
+            e = h[off:, 4][m]
+            ec = np.abs(h[off:, 5][m])
+            fini_e = e[np.isfinite(e)]
+            fini_ec = ec[np.isfinite(ec)]
+            loc[nom] = dict(
+                duree_s=float(m.sum() * monde.dt),
+                erreur_moy_m=float(np.mean(fini_e)) if len(fini_e) else None,
+                erreur_max_m=float(np.max(fini_e)) if len(fini_e) else None,
+                cap_moy_deg=float(np.mean(fini_ec)) if len(fini_ec) else None,
+                cap_max_deg=float(np.max(fini_ec)) if len(fini_ec) else None,
+            )
+        resume = dict(
+            carte=a.carte, duree_simulee_s=float(a.duree),
+            collisions=int(monde.collisions),
+            a_lat_max_m_s2=float(monde.a_lat_max),
+            phases=[str(x) for x in sorted(set(str(x) for x in ph))],
+            localisation=loc,
+            passages_depart_s=[float(x) for x in t_pass],
+            temps_tours_s=[float(x) for x in temps_tours],
+            boucle_fermee=bool(getattr(pilote, "correction_boucle", None) is not None),
+            trajectoire_chargee=bool(pilote.traj is not None),
+        )
+        with open(a.json, "w", encoding="utf-8") as f:
+            json.dump(resume, f, ensure_ascii=False, indent=2)
+        print("Résumé JSON ->", a.json)
 
     try:
         import matplotlib
