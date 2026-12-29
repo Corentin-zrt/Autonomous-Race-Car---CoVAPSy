@@ -419,6 +419,10 @@ def construire_pdf(resultat):
             "",
             "Le port ZeroMQ de psc_bridge est configurable (PSC_PORT) pour éviter les conflits avec "
             "la télémétrie. Un watchdog surveille la boucle de contrôle et déclenche l'arrêt.",
+            "",
+            "La boucle réelle `covapsy/materiel/boucle_reelle.py` enchaîne scan, localisation, commande, "
+            "watchdog et arrêt d'urgence. La calibration de la TT-02 réelle est décrite dans "
+            "docs/calibration_tt02.md et contrôlée par verifier_config().",
         ], [], 9)
 
         _page(pdf, "9. Télémétrie, analyse et tests", [
@@ -447,6 +451,9 @@ def construire_pdf(resultat):
             "",
             "Suite : calibration sur banc réel, validation du chargement CSV sur la voiture, "
             "amélioration continue des paramètres de suivi et exploitation de l'analyse de runs.",
+            "",
+            "Vérifications : tests unitaires et d'intégration (scénario 2D complet, boucle réelle avec "
+            "faux matériel, circuits variantes), CI GitHub Actions et documentation PDF régénérable.",
         ], [], 11)
 
     print("PDF ->", pdf_path)

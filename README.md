@@ -25,6 +25,7 @@ pour la course [CoVAPSy](https://ajuton-ens.github.io/CourseVoituresAutonomesSac
 | Éditeur de circuits | `python WorldCircuitGen/track_builder.py` | [WorldCircuitGen/README.md](WorldCircuitGen/README.md) |
 | Analyse d'un run | `python trajectoire/analyser_run.py run.npz --png analyse.png` | — |
 | Architecture & choix | [`docs/architecture_et_choix.pdf`](docs/architecture_et_choix.pdf) | — |
+| Calibration TT-02 | [`docs/calibration_tt02.md`](docs/calibration_tt02.md) | — |
 
 ## Installation
 Python ≥ 3.10.
