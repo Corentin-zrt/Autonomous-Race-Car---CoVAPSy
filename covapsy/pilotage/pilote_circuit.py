@@ -23,6 +23,7 @@ La pose suivie par le SLAM est celle du lidar ; celle de l'essieu arrière
 import math
 import os
 import threading
+from collections import deque
 import types
 
 import numpy as np
@@ -35,6 +36,14 @@ from .machine import (MachineEtats, CARTOGRAPHIE, CALCUL, COURSE, SECOURS,
                       PHASES)
 from .suivi import SuiviTrajectoire
 from .trajectoire_csv import charger_trajectoire_csv
+
+
+def corrections_coherentes(e1, e2, tol_xy=0.25, tol_th_deg=8.0):
+    """Vérifie que deux corrections de fermeture de boucle sont proches."""
+    d = np.asarray(e1, float) - np.asarray(e2, float)
+    d[2] = _wrap(d[2])
+    return bool(np.hypot(d[0], d[1]) <= tol_xy
+                and abs(math.degrees(d[2])) <= tol_th_deg)
 
 
 class SlamOdometrie(ScanMatchingSLAM):
@@ -51,7 +60,10 @@ class SlamOdometrie(ScanMatchingSLAM):
     # ~50° par tour avec 15 % d'erreur sur le braquage, test_pilote_2d.py)
     # Position : poids faible aussi (Webots : getCurrentSpeed sous-estime la
     # vitesse de 7 à 15 %, et le lidar sait mieux recaler).
-    POIDS_ODO = (2.0, 2.0, 0.5)
+    # Poids de l'a priori odométrique par point de scan (x, y, cap).
+    # Le cap est mieux contraint par un poids plus fort ; réglable par
+    # l'environnement PSC_POIDS_ODO="x,y,cap" pour les essais.
+    POIDS_ODO = (5.0, 5.0, 20.0)
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -59,6 +71,12 @@ class SlamOdometrie(ScanMatchingSLAM):
         self.prev_pose = self.pose.copy()
         self.trajectory = [self.pose[:2].copy()]
         self.score = 1.0
+        poids = os.environ.get("PSC_POIDS_ODO")
+        if poids:
+            try:
+                self.POIDS_ODO = tuple(float(x) for x in poids.split(","))
+            except ValueError:
+                pass
         self.localisateur = Localisateur(self.maps, poids_odo=self.POIDS_ODO,
                                          max_dxy=0.4, max_dth_deg=20.0,
                                          score_min=0.20)
@@ -154,6 +172,7 @@ class PiloteCircuit:
         self._ds_scan = 0.0
         self._essais_reloc = 0
         self._essais_fermeture = 0
+        self._candidats_fermeture = deque(maxlen=3)
         self.DIST_DEPART = 1.5                   # m cartographiés pour la carte de départ
         self.SCORE_MIN = 0.25
         self.message = ""
@@ -330,7 +349,22 @@ class PiloteCircuit:
             return
         score = float(np.mean(M[dedans]))
         arr = self.arriere(pose)
-        if score < 0.5 or np.hypot(*(arr[:2] - self.chemin[0])) > 0.5:
+        if score < 0.5 or np.hypot(*(arr[:2] - self.chemin[0])) > 0.6:
+            self._candidats_fermeture.clear()
+            return
+        # Validation sur plusieurs scans : deux corrections successives
+        # doivent être cohérentes (le trajet entre les deux scans est le même
+        # dans le repère estimé et dans le repère de la carte de départ).
+        self._candidats_fermeture.append((pose.copy(), self.pose.copy()))
+        if len(self._candidats_fermeture) >= 2:
+            (p1, e1), (p2, e2) = list(self._candidats_fermeture)[-2:]
+            corr1 = p1 - e1
+            corr2 = p2 - e2
+            corr1[2] = _wrap(corr1[2])
+            corr2[2] = _wrap(corr2[2])
+            if not corrections_coherentes(corr1, corr2):
+                return
+        else:
             return
         self._fermer_boucle(pose)
 
@@ -389,6 +423,7 @@ class PiloteCircuit:
         self.slam.last_update_pose = self.pose.copy()
         # chemin du tour (essieu arrière), du départ jusqu'à la fermeture
         self.chemin = [self.arriere(pc)[:2] for pc in corr]
+        self._candidats_fermeture.clear()
         print(f"[pilote] boucle fermée : erreur corrigée dx={erreur[0]:+.2f} m "
               f"dy={erreur[1]:+.2f} m dcap={math.degrees(erreur[2]):+.1f}°")
         self.phase = CALCUL

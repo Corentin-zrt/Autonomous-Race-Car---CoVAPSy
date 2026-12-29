@@ -15,10 +15,10 @@ def test_scenario_2d_cartographie_calcul_course(tmp_path):
     env = dict(os.environ, PSC_TELEMETRIE="0", PSC_CARTE="0", PSC_CALC_SYNC="1")
     r = subprocess.run(
         [sys.executable, "test_pilote_2d.py", CARTE,
-         "--x0", "-2.0", "--y0", "-3.0", "--cap0", "0", "--duree", "32",
+         "--x0", "-2.0", "--y0", "-3.0", "--cap0", "0", "--duree", "48",
          "--png", str(tmp_path / "scenario.png"),
          "--json", str(tmp_path / "scenario.json")],
-        cwd=CTRL, env=env, capture_output=True, text=True, timeout=120)
+        cwd=CTRL, env=env, capture_output=True, text=True, timeout=180)
     sortie = r.stdout + r.stderr
     assert r.returncode == 0, sortie[-2000:]
     assert "phase : COURSE" in sortie

@@ -7,7 +7,8 @@ import numpy as np
 
 from covapsy.pilotage.machine import (MachineEtats, CARTOGRAPHIE, CALCUL,
                                       COURSE, SECOURS)
-from covapsy.pilotage.pilote_circuit import PiloteCircuit
+from covapsy.pilotage.pilote_circuit import (PiloteCircuit,
+                                             corrections_coherentes)
 from covapsy.pilotage.securite import (distance_frontale, temps_avant_collision,
                                        masque_couloir)
 from covapsy.pilotage.suivi import SuiviTrajectoire
@@ -96,3 +97,10 @@ def test_calcul_synchrone_deterministe(tmp_path, monkeypatch):
     assert p.calcul_pret()
     assert p.phase == COURSE
     assert p.traj is not None
+
+
+def test_corrections_fermeture_coherentes():
+    assert corrections_coherentes([0.1, 0.2, 0.05], [0.15, 0.15, 0.02])
+    assert not corrections_coherentes([0.1, 0.2, 0.0], [0.5, 0.2, 0.0])
+    assert not corrections_coherentes([0.1, 0.2, 0.0],
+                                      [0.1, 0.2, math.radians(20.0)])
