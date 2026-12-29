@@ -223,6 +223,10 @@ N_LIDAR = lidar.getHorizontalResolution()
 # horaire, k = 0 devant). Verifiee au 1er scan avec le nuage de points.
 ANGLES_LIDAR = -np.arange(N_LIDAR) * 2 * np.pi / N_LIDAR
 convention_verifiee = False
+# Décalage (en pas angulaires) entre l'ordre brut de getRangeImage() et la
+# convention du contrôleur (indice 0 = devant, positif = gauche). Corrigé
+# automatiquement au premier scan via getPointCloud().
+DECALAGE_INDEX_DEG = 0
 # recomposition des scans (lidar tournant) ; False = ancien comportement
 RECOMPOSER_SCANS = os.environ.get("PSC_RECOMPOSER", "1") != "0"
 lidar_tournant = LidarTournant(N_LIDAR, ANGLES_LIDAR, empattement=0.257,
@@ -238,7 +242,14 @@ def points_lidar(brut):
 
 
 def verifier_convention(brut):
-    """Compare les angles supposes a ceux du nuage de points Webots."""
+    """Vérifie et corrige la convention angulaire du lidar Webots.
+
+    Webots peut renvoyer les colonnes de getRangeImage() avec un décalage
+    angulaire (par exemple 180 deg selon l'ordre gauche/droite du capteur).
+    On compare au nuage de points officiel getPointCloud(), puis on applique
+    le décalage aux angles et à l'ordre du tableau utilisé par le FTG.
+    """
+    global ANGLES_LIDAR, DECALAGE_INDEX_DEG
     try:
         nuage = lidar.getPointCloud()
     except Exception:
@@ -251,10 +262,17 @@ def verifier_convention(brut):
             ecarts.append(math.atan2(p.y, p.x) - ANGLES_LIDAR[k])
     if len(ecarts) < 10:
         return False
-    e = np.angle(np.mean(np.exp(1j * np.array(ecarts))))
+    e = float(np.angle(np.mean(np.exp(1j * np.array(ecarts)))))
     if abs(e) > math.radians(5):
-        print(f"[pilote] /!\\ nuage de points lidar decale de {math.degrees(e):.0f} deg "
-              "par rapport a la convention du controleur : verifier ANGLES_LIDAR")
+        # Décalage à appliquer à chaque colonne brute.
+        pas_deg = 360.0 / N_LIDAR
+        decal = int(round(math.degrees(e) / pas_deg)) % N_LIDAR
+        ANGLES_LIDAR = (ANGLES_LIDAR + e + math.pi) % (2.0 * math.pi) - math.pi
+        DECALAGE_INDEX_DEG = (DECALAGE_INDEX_DEG + decal) % N_LIDAR
+        if "lidar_tournant" in globals():
+            lidar_tournant.redefinir_angles(ANGLES_LIDAR)
+        journal(f"[pilote] convention lidar corrigee : decalage {math.degrees(e):+.0f} deg "
+                f"(index +{decal})")
     else:
         journal("[pilote] convention lidar verifiee (k=0 devant, sens horaire)")
     return True
@@ -422,7 +440,7 @@ while driver.step() != -1:
     donnees_lidar_brutes = lidar.getRangeImage()
     lidar_tournant.mesure(donnees_lidar_brutes)
     for i in range(360):
-        indice_lidar = (-i) % 360
+        indice_lidar = (DECALAGE_INDEX_DEG - i) % 360
         if (donnees_lidar_brutes[indice_lidar] > 0) and (donnees_lidar_brutes[indice_lidar] < 20):
             tableau_lidar_mm[i] = 1000 * donnees_lidar_brutes[indice_lidar]
         else:

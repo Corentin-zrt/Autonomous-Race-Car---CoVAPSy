@@ -46,6 +46,10 @@ class LidarTournant:
         self.arr = np.zeros(3)                 # pose odometrique essieu arriere
         self.fraction_neuve = 1.0              # diagnostic
 
+    def redefinir_angles(self, angles):
+        """Met à jour la convention angulaire après calibration/auto-détection."""
+        self.cos_a, self.sin_a = np.cos(angles), np.sin(angles)
+
     def odometrie(self, v, braquage_rad, dt):
         """Modele bicyclette (braquage > 0 = gauche), a appeler a chaque pas."""
         if not (np.isfinite(v) and np.isfinite(braquage_rad)) or dt <= 0:
