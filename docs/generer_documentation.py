@@ -389,10 +389,10 @@ def construire_pdf(resultat):
             "Deux responsabilités séparées : le SLAM de cartographie construit la carte, puis la "
             "localisation sur carte figée recalcule la pose sans jamais modifier la carte.",
             "",
-            "• CarteLisse : champ de vraisemblance lissé pour un recalage stable.",
-            "• Localisateur : LM avec a priori odométrique, score moyen + inliers, garde-fous de déplacement.",
+            "• CarteLisse : champ de vraisemblance lissé pour un recalage stable, avec masque des cellules connues.",
+            "• Localisateur : LM avec a priori odométrique (poids cap renforcé : 5, 5, 20), score + inliers.",
             "• Rejet des scans incohérents ; 5 scans mauvais consécutifs → passage en SECOURS.",
-            "• Recherche multi-départs pour la relocalisation et la fermeture de boucle.",
+            "• Fermeture de boucle validée sur deux corrections cohérentes avant reconstruction de la carte.",
             "• Rejeu hors interface de CSV de scans Hokuyo pour les tests de non-régression.",
         ], [img_loc], 7)
 
@@ -406,7 +406,8 @@ def construire_pdf(resultat):
             "autour de la progression précédente : cela évite de sauter sur la branche voisine d'une épingle.",
             "",
             "Sécurité : distance frontale robuste, TTC, couloir d'obstacles, perte de localisation, "
-            "repli Follow The Gap, watchdog ChienDeGarde pour le matériel réel.",
+            "repli Follow The Gap par détection de couloir libre et vitesse adaptée à la clearance, "
+            "watchdog ChienDeGarde pour le matériel réel.",
         ], [img_pil], 8)
 
         _page(pdf, "8. Simulation → matériel réel", [
@@ -431,9 +432,11 @@ def construire_pdf(resultat):
             "état du calcul et rejets de scans ont été ajoutés.",
             "",
             "L'outil analyser_run.py résume un run (vitesses, erreurs latérales/cap, score, TTC, temps "
-            "au tour) et génère une figure. Les tests couvrent configuration, cartes, trajectoire, "
-            "vitesse, SLAM/localisation, matériel, pilotage, télémétrie et CLI. La documentation "
-            "distingue explicitement le planificateur PC (SLSQP) et le planificateur Webots (numpy).",
+            "au tour) et génère une figure. Le banc 2D produit un rapport JSON (collisions, phases, "
+            "erreurs de localisation, passages et temps de tours). Les tests couvrent configuration, "
+            "cartes, trajectoire, vitesse, SLAM/localisation, exploration, matériel, pilotage, "
+            "télémétrie et CLI. La documentation distingue le planificateur PC (SLSQP) et le "
+            "planificateur Webots (numpy).",
             "",
             "Tests locaux : pytest vert ; CI GitHub Actions installe numpy scipy matplotlib pyzmq pytest "
             "et vérifie aussi la compilation du noyau.",
