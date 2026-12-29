@@ -102,3 +102,29 @@ def charger_voiture(**surcharges):
 def exporter_voiture(voiture):
     """Dictionnaire sérialisable d'une Voiture (en-tête CSV, logs)."""
     return asdict(voiture)
+
+
+def verifier_config(voiture=None):
+    """Contrôle de cohérence des paramètres TT-02 (calibration)."""
+    v = voiture or charger_voiture()
+    problemes = []
+    if not (v.empattement > 0.05):
+        problemes.append("empattement invalide")
+    if not (v.largeur > 0.02):
+        problemes.append("largeur invalide")
+    if not (0.0 < v.braquage_max_deg <= 35.0):
+        problemes.append("braquage_max_deg invalide")
+    if not (v.v_max > 0.0):
+        problemes.append("v_max invalide")
+    for nom in ("a_lat_max", "a_acc_max", "a_frein_max"):
+        if not (getattr(v, nom) > 0.0):
+            problemes.append(f"{nom} invalide")
+    if not (0.0 <= v.marge < 1.0):
+        problemes.append("marge invalide")
+    if v.marge >= v.largeur:
+        problemes.append("marge >= largeur")
+    if not (getattr(v, "vitesse_braquage_rad_s", 0.0) >= 0.0):
+        problemes.append("vitesse_braquage_rad_s invalide")
+    if not (v.porte_a_faux_avant > 0.0 and v.porte_a_faux_arriere >= 0.0):
+        problemes.append("porte-a-faux invalide")
+    return dict(ok=not problemes, problemes=problemes, voiture=asdict(v))
