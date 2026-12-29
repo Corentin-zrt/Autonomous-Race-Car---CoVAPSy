@@ -15,8 +15,9 @@ class FauxMateriel(MaterielBase):
         self.vitesse = 0.0
         self.braquage = 0.0
         self.commandes = []
-        self.duree_scan = duree_scan
+        self.duree_scan = int(duree_scan)
         self.ferme = False
+        self.angles = -np.arange(self.duree_scan) * 2.0 * math.pi / self.duree_scan
 
     def pas_s(self):
         return self._pas
@@ -29,10 +30,11 @@ class FauxMateriel(MaterielBase):
         self._t += dt
 
     def lire_scan(self):
-        # mur à 2 m devant, sinon inf
-        r = np.full(self.duree_scan, np.inf, dtype=float)
-        r[0] = 2.0
-        return r
+        # anneau de murs synthétique à 2 m autour du lidar
+        return np.full(self.duree_scan, 2.0, dtype=float)
+
+    def lire_scan_complet(self):
+        return self.angles, self.lire_scan()
 
     def lire_vitesse(self):
         return self.vitesse

@@ -40,6 +40,18 @@ class MaterielReel(MaterielBase):
         _, _, dist_mm = self.lidar.read_scan()
         return np.asarray(dist_mm, dtype=float) / 1000.0
 
+    def lire_scan_complet(self):
+        """Renvoie (angles_rad, distances_m) pour le pilote réel."""
+        if hasattr(self.lidar, "lire_scan_complet"):
+            return self.lidar.lire_scan_complet()
+        if hasattr(self.lidar, "read_scan"):
+            _, angles, dist_mm = self.lidar.read_scan()
+            return np.asarray(angles, float), np.asarray(dist_mm, float) / 1000.0
+        # faux lidar simple : angles réguliers sur [-pi, pi]
+        r = np.asarray(self.lire_scan(), float)
+        a = -np.arange(len(r)) * 2.0 * np.pi / max(len(r), 1)
+        return a, r
+
     def lire_vitesse(self):
         return float(self._lire_vitesse())
 
