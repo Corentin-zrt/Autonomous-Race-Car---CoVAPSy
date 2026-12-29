@@ -76,8 +76,8 @@ différents, déformée quand la voiture roule. `covapsy/capteurs/lidar_tournant
 chaque pas, date chaque colonne et replace tous les impacts à l'instant du scan
 avec l'odométrie (`PSC_RECOMPOSER=0` pour revenir à l'ancien comportement).
 
-Le cap odométrique est peu fiable (glissement) : son poids dans le recalage
-est faible (`POIDS_ODO` dans `covapsy/pilotage/pilote_circuit.py`). La fermeture de boucle en fin
+Le poids de l'odométrie dans le recalage est réglé par `POIDS_ODO` dans
+`covapsy/pilotage/pilote_circuit.py` (essais Webots et 2D résumés à côté de la valeur). La fermeture de boucle en fin
 de premier tour cherche autour de l'estimée (±20°, ±0,6 m), répartit la
 correction sur le tour, reconstruit la carte puis la fige.
 

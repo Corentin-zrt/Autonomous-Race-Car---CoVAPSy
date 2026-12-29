@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """Fonctions de sécurité : distance frontale, TTC et obstacles dans le couloir."""
 
+import threading
+import time
+
 import numpy as np
 
 PARE_CHOCS_M = 0.14
@@ -92,24 +95,53 @@ class DetecteurObstacle:
 
 
 class ChienDeGarde:
-    """Watchdog simple : appelle une action d'arrêt si le contrôleur ne le nourrit plus."""
+    """Watchdog : appelle une action d'arrêt si la boucle ne le nourrit plus.
+
+    `demarrer()` lance une surveillance dans un thread séparé : l'arrêt part
+    même si la boucle de contrôle est bloquée (lecture du lidar, calcul...).
+    Une fois déclenché, il le reste jusqu'au prochain `demarrer()`.
+    """
 
     def __init__(self, delai_s, action_arret, horloge=None):
         self.delai_s = float(delai_s)
         self.action_arret = action_arret
-        self.horloge = horloge or __import__("time").monotonic
+        self.horloge = horloge or time.monotonic
         self.dernier = self.horloge()
         self.arret_declenche = False
+        self._verrou = threading.Lock()
+        self._fin = threading.Event()
+        self._thread = None
 
     def alimenter(self):
         self.dernier = self.horloge()
-        self.arret_declenche = False
 
     def verifier(self):
-        if self.arret_declenche:
-            return False
-        if self.horloge() - self.dernier > self.delai_s:
+        """Faux si le délai est dépassé ; déclenche l'arrêt une seule fois."""
+        with self._verrou:
+            if self.arret_declenche:
+                return False
+            if self.horloge() - self.dernier <= self.delai_s:
+                return True
             self.arret_declenche = True
-            self.action_arret()
-            return False
-        return True
+        self.action_arret()
+        return False
+
+    def demarrer(self):
+        self.arreter()
+        self.arret_declenche = False
+        self.alimenter()
+        self._fin = threading.Event()
+        self._thread = threading.Thread(target=self._surveiller,
+                                        args=(self._fin,), daemon=True)
+        self._thread.start()
+
+    def arreter(self):
+        self._fin.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+    def _surveiller(self, fin):
+        while not fin.wait(self.delai_s / 10.0):
+            if not self.verifier():
+                return

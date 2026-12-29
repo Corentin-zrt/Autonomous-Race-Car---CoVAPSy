@@ -2,6 +2,7 @@
 
 import math
 import os
+import time
 
 import numpy as np
 
@@ -91,3 +92,39 @@ def test_perte_localisation_arrete_la_voiture(tmp_path):
     assert res["raison"] == "localisation_perdue"
     assert m.commandes[-1][1:] == (0.0, 0.0)
     assert m.ferme
+
+
+def test_odometrie_transmise_au_pilote(tmp_path):
+    """La vitesse et le braquage mesurés (degrés) doivent atteindre le pilote."""
+    m = FauxMateriel(pas_s=0.05)
+    m.lire_vitesse = lambda: 2.0
+    m.lire_braquage = lambda: 10.0
+    p = _pilote_avec_trajectoire(tmp_path)
+    recu = []
+    p.odometrie = lambda v, braquage_rad, dt: recu.append((v, braquage_rad, dt))
+    BoucleReelle(m, p, periode_s=0.05).executer(duree_s=0.2)
+    assert len(recu) >= 3
+    v, braquage, dt = recu[-1]
+    assert abs(v - 2.0 * p.echelle_v) < 1e-9
+    assert abs(braquage - math.radians(10.0)) < 1e-9
+    assert abs(dt - 0.05) < 1e-9
+
+
+def test_watchdog_arrete_pendant_un_lidar_bloque(tmp_path):
+    """L'arrêt doit partir PENDANT le blocage, et rien ne doit repartir après."""
+    m = FauxMateriel(pas_s=0.02)
+    p = _pilote_avec_trajectoire(tmp_path)
+    lire, etat = m.lire_scan_complet, dict(n=0, pendant=None)
+
+    def lire_bloque():
+        etat["n"] += 1
+        if etat["n"] == 3:
+            time.sleep(1.0)
+            etat["pendant"] = m.commandes[-1][1:]     # commande active avant le retour
+            etat["nb"] = len(m.commandes)
+        return lire()
+    m.lire_scan_complet = lire_bloque
+    res = BoucleReelle(m, p, periode_s=0.02).executer(duree_s=5.0)
+    assert res["raison"] == "watchdog"
+    assert etat["pendant"] == (0.0, 0.0)
+    assert all(c[1:] == (0.0, 0.0) for c in m.commandes[etat["nb"]:])

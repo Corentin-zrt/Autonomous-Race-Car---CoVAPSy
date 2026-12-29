@@ -326,12 +326,12 @@ def conduite_follow_the_gap(vitesse_max):
     donnees_lidar = np.asarray(tableau_lidar_mm, dtype=float) / 1000.0
     angle_degre, vitesse_m_s, infos = choisir_gap(
         donnees_lidar, largeur_voiture=VOITURE.largeur,
-        marge=VOITURE.marge, vitesse_max=vitesse_max)
+        marge=VOITURE.marge, vitesse_max=vitesse_max,
+        braquage_max_deg=maxangle_degre)
     dernier_ftg = (angle_degre, vitesse_m_s)
     # tableau : angle > 0 = gauche, set_direction_degre(> 0) braque à gauche
     set_direction_degre(angle_degre)
-    # ralentissement supplémentaire quand le braquage demandé est important
-    vitesse_m_s *= 1.0 - 0.30 * min(abs(angle_degre) / maxangle_degre, 1.0)
+    # (le ralentissement en virage est déjà dans choisir_gap)
     set_vitesse_m_s(min(vitesse_m_s, vitesse_max))
 
 
@@ -396,7 +396,10 @@ while driver.step() != -1:
     # Finalisation d'un calcul de trajectoire lance en arriere-plan.
     if calcul_attente is not None and not pilote.calcul_en_cours:
         if pilote.calcul_pret():
-            if calcul_attente == "initial":
+            if not pilote.calcul_reussi:
+                # le pilote a affiché l'erreur et choisi la phase de repli
+                pilote.reinitialiser_suivi()
+            elif calcul_attente == "initial":
                 tours_finis, loin_du_depart = 1, False
                 pilote.carte_continue = TOURS_FTG > 1
                 journal("[pilote] trajectoire initiale prête")

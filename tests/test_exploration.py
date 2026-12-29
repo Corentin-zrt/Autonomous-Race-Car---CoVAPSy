@@ -1,5 +1,7 @@
 """Bloc L : détection de gap / Follow The Gap robuste."""
 
+import time
+
 import numpy as np
 
 from covapsy.pilotage.exploration import choisir_gap
@@ -46,3 +48,37 @@ def test_tout_bloque_reste_fini():
     angle, v, _ = choisir_gap(d, vitesse_max=1.2)
     assert np.isfinite(angle) and np.isfinite(v)
     assert v > 0.0
+
+
+def _scan_couloir_en_virage(rayon=1.5, demi_largeur=0.65):
+    """Distances vues au milieu d'un virage à gauche entre deux murs circulaires."""
+    a = np.radians(np.arange(360))
+    centre = np.array([0.0, rayon])                  # centre du virage, à gauche
+    d = np.full(360, np.inf)
+    u = np.column_stack([np.cos(a), np.sin(a)])
+    b = u @ centre
+    for r in (rayon - demi_largeur, rayon + demi_largeur):
+        delta = b ** 2 - (rayon ** 2 - r ** 2)
+        for signe in (-1.0, 1.0):
+            t = b + signe * np.sqrt(np.maximum(delta, 0.0))
+            ok = (delta >= 0.0) & (t > 1e-6)
+            d[ok] = np.minimum(d[ok], t[ok])
+    return d
+
+
+def test_virage_ne_fait_pas_ramper_la_voiture():
+    # régression : la vitesse tombait à 0,15 m/s dans tous les virages
+    angle, v, _ = choisir_gap(_scan_couloir_en_virage(), vitesse_max=1.2)
+    assert angle > 3.0                                # vers l'intérieur du virage
+    assert 0.4 < v <= 1.2
+
+
+def test_choisir_gap_assez_rapide_pour_un_pas_de_4_ms():
+    # meilleur temps sur plusieurs essais : insensible à la charge de la machine
+    d = np.full(360, 0.5)                             # pire cas : tout est proche
+    temps = []
+    for _ in range(30):
+        t0 = time.perf_counter()
+        choisir_gap(d)
+        temps.append(time.perf_counter() - t0)
+    assert min(temps) < 1.0e-3

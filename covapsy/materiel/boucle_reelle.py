@@ -9,7 +9,9 @@ Assemble :
 - une journalisation des commandes.
 """
 
+import math
 import os
+import threading
 import time
 
 import numpy as np
@@ -32,8 +34,9 @@ class BoucleReelle:
         self.arret_urgence = arret_urgence
         self.journal = journal if journal is not None else []
         self.watchdog = watchdog or ChienDeGarde(
-            max(0.5, 5.0 * self.dt), self._arret_immediat)
+            max(0.3, 5.0 * self.dt), self._arret_immediat)
         self._arret = False
+        self._verrou_commande = threading.Lock()
         self._preparer_pilote()
 
     def _preparer_pilote(self):
@@ -53,11 +56,21 @@ class BoucleReelle:
             p.phase = "COURSE"
 
     def _arret_immediat(self):
-        self._arret = True
-        try:
-            self.materiel.envoyer(Commande(0.0, 0.0))
-        except Exception:
-            pass
+        """Arrêt demandé par le watchdog (éventuellement depuis son thread)."""
+        with self._verrou_commande:
+            self._arret = True
+            try:
+                self.materiel.envoyer(Commande(0.0, 0.0))
+            except Exception:
+                pass
+
+    def _envoyer(self, commande):
+        """Envoie une commande de conduite, sauf si l'arrêt a été déclenché."""
+        with self._verrou_commande:
+            if self._arret:
+                return False
+            self.materiel.envoyer(commande)
+            return True
 
     def arreter(self):
         self._arret = True
@@ -82,6 +95,13 @@ class BoucleReelle:
         t0 = float(self.materiel.temps())
         etapes = 0
         raison = "fin_duree"
+        t_odo = t0
+        # le premier recalage construit les champs lissés (long) : le faire
+        # avant de démarrer le watchdog, voiture arrêtée
+        if hasattr(self.pilote, "slam"):
+            self.pilote.slam.lisses()
+        if hasattr(self.watchdog, "demarrer"):
+            self.watchdog.demarrer()
         try:
             while not self._arret:
                 t = float(self.materiel.temps())
@@ -94,6 +114,15 @@ class BoucleReelle:
                     break
 
                 angles, ranges = self._lire_scan()
+                # déplacement depuis le scan précédent : sans lui, le recalage
+                # part de l'ancienne pose et décroche dès que la voiture roule
+                v_mes = float(self.materiel.lire_vitesse())
+                t_scan = float(self.materiel.temps())
+                self.pilote.odometrie(
+                    v_mes * self.pilote.echelle_v,
+                    math.radians(float(self.materiel.lire_braquage())),
+                    t_scan - t_odo)
+                t_odo = t_scan
                 if angles is None:
                     pts = ranges
                 else:
@@ -106,9 +135,9 @@ class BoucleReelle:
                     raison = "localisation_perdue"
                     break
 
-                v_mes = float(self.materiel.lire_vitesse())
                 v_cmd, braq = self.pilote.commande_course(v_mes)
-                self.materiel.envoyer(Commande(v_cmd, braq))
+                if not self._envoyer(Commande(v_cmd, braq)):
+                    break
                 self.journal.append(dict(
                     t=t, v=v_mes, v_cmd=float(v_cmd), braquage=float(braq),
                     phase=str(getattr(self.pilote, "phase", "")),
@@ -128,7 +157,11 @@ class BoucleReelle:
                 else:
                     time.sleep(self.dt)
                 etapes += 1
+            if getattr(self.watchdog, "arret_declenche", False):
+                raison = "watchdog"
         finally:
+            if hasattr(self.watchdog, "arreter"):
+                self.watchdog.arreter()
             try:
                 self.materiel.envoyer(Commande(0.0, 0.0))
             except Exception:

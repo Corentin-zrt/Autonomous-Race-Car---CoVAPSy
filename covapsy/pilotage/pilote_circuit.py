@@ -54,15 +54,13 @@ class SlamOdometrie(ScanMatchingSLAM):
     * a priori odométrique dans le Gauss-Newton (poids POIDS_ODO) ;
     * mode localisation seule (carte figée)."""
 
-    # par point : (x, y en 1/m², cap en 1/rad²). Le cap odométrique (modèle
-    # bicyclette sans glissement) est peu fiable dans Webots : poids faible,
-    # c'est le recalage lidar qui fixe le cap. (20 sur le cap -> dérive de
-    # ~50° par tour avec 15 % d'erreur sur le braquage, test_pilote_2d.py)
-    # Position : poids faible aussi (Webots : getCurrentSpeed sous-estime la
-    # vitesse de 7 à 15 %, et le lidar sait mieux recaler).
-    # Poids de l'a priori odométrique par point de scan (x, y, cap).
-    # Le cap est mieux contraint par un poids plus fort ; réglable par
-    # l'environnement PSC_POIDS_ODO="x,y,cap" pour les essais.
+    # Poids de l'a priori odométrique, par point de scan : (x, y en 1/m², cap
+    # en 1/rad²). Réglable par PSC_POIDS_ODO="x,y,cap" pour les essais.
+    # Webots (Piste_CoVAPSy, pas de 4 ms) : (5, 5, 20) tourne en ~17,9 s sans
+    # toucher la voiture violette garée près du départ ; (2, 2, 0.5), l'ancien
+    # réglage, la percute au 2e tour. Le mini-simulateur 2D (erreur de braquage
+    # simulée de 4 %, pas de 32 ms) préfère au contraire un poids de cap faible :
+    # à revoir sur la vraie voiture, où l'odométrie sera moins fidèle.
     POIDS_ODO = (5.0, 5.0, 20.0)
 
     def __init__(self, **kw):
@@ -181,6 +179,7 @@ class PiloteCircuit:
         self._calcul_thread = None
         self._calcul_resultat = None
         self._calcul_erreur = None
+        self.calcul_reussi = False
         if reutiliser:
             self._charger()
 
@@ -531,14 +530,20 @@ class PiloteCircuit:
         if self._calcul_erreur is not None:
             self.message = f"échec du calcul : {self._calcul_erreur}"
             self._calcul_erreur = None
+            self.calcul_reussi = False
             if self.phase == CALCUL:
-                self.machine.transition(CARTOGRAPHIE)
+                if self.traj is not None:
+                    self.message += " (trajectoire précédente conservée)"
+                    self.machine.transition(COURSE, "échec du recalcul")
+                else:
+                    self.machine.transition(CARTOGRAPHIE)
             return True
         if self._calcul_resultat is None:
             return True
         r, P, origin, n_map, res = self._calcul_resultat
         self._calcul_resultat = None
         self._appliquer_resultat_calcul(r, P, origin, n_map, res)
+        self.calcul_reussi = True
         return True
 
     def _apercu(self, P, g, r):
