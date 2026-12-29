@@ -113,6 +113,9 @@ def optimiser_trajectoire(C, N, w_g, w_d, lam=0.01, mu=0.05, voiture=None,
     N = np.asarray(N, float)
     n = len(C)
     kmax = voiture.courbure_max
+    # petite marge numérique pour que la contrainte SLSQP reste strictement
+    # sous la butée de braquage malgré la tolérance du solveur
+    kmax_eff = kmax * (1.0 - 1e-4)
     D1, D2 = _operateurs(n)
     lo = np.minimum(-np.maximum(w_d, 1e-6), np.maximum(w_g, 1e-6) - 2e-6)
     hi = np.maximum(w_g, 1e-6)
@@ -128,7 +131,7 @@ def optimiser_trajectoire(C, N, w_g, w_d, lam=0.01, mu=0.05, voiture=None,
 
     def contraintes(a):
         k = courbure_arc(chemin(a))
-        return (kmax * kmax - k * k) / (kmax * kmax)
+        return (kmax_eff * kmax_eff - k * k) / (kmax_eff * kmax_eff)
 
     def jac_contraintes(a):
         P = chemin(a)
@@ -143,7 +146,7 @@ def optimiser_trajectoire(C, N, w_g, w_d, lam=0.01, mu=0.05, voiture=None,
                     (i, (0.0, eps * N[i], 0.0)),
                     (ip, (0.0, 0.0, eps * N[ip]))):
                 kp = courbure_triplet(p_m + d_m, p_0 + d_0, p_p + d_p)
-                J[i, j] = -2.0 * k[i] * ((kp - k[i]) / eps) / (kmax * kmax)
+                J[i, j] = -2.0 * k[i] * ((kp - k[i]) / eps) / (kmax_eff * kmax_eff)
         return J
 
     # La solution moindres carrés est l'optimum exact de l'objectif sous les
@@ -159,22 +162,42 @@ def optimiser_trajectoire(C, N, w_g, w_d, lam=0.01, mu=0.05, voiture=None,
                      max_courbure=float(np.abs(k_final).max()),
                      message="optimum moindres carrés faisable")
     else:
-        # Départ sur la ligne centrale (ou la solution la moins courbée).
-        a0, k0 = (a_zero, k_zero) if np.abs(k_zero).max() <= np.abs(k_lsq).max() else (a_lsq, k_lsq)
+        # Initialisation : la solution moindres carrés est un bon point de
+        # départ quand elle n'est pas trop infaisable ; sinon la ligne centrale.
+        if np.abs(k_lsq).max() <= 2.0 * kmax:
+            a0 = a_lsq
+        else:
+            a0 = a_zero
+        # SLSQP est sensible à l'échelle de l'objectif : on normalise par
+        # l'échelle de l'objectif pour que les pas ne soient pas minuscules.
+        echelle = 100.0
+        def objectif_scaled(a):
+            return echelle * objectif(a)
+        def gradient_scaled(a):
+            return echelle * gradient(a)
         res = minimize(
-            objectif, a0, jac=gradient, method="SLSQP",
+            objectif_scaled, a0, jac=gradient_scaled, method="SLSQP",
             bounds=list(zip(lo, hi)),
             constraints=[{"type": "ineq", "fun": contraintes,
                           "jac": jac_contraintes}],
             options={"maxiter": maxiter, "ftol": 1e-9, "disp": False})
-        k_final = courbure_arc(chemin(res.x))
-        # garder la meilleure solution entre le départ et SLSQP
-        if np.abs(k_final).max() > np.abs(k0).max():
-            a_final, k_final, methode = a0, k0, "initial (repli)"
+        # Choisir entre la ligne centrale et le résultat SLSQP :
+        # - si au moins un candidat est faisable, le meilleur objectif faisable ;
+        # - sinon, le moins courbé (cas piste trop serrée).
+        candidats = [("slsqp", res.x), ("initial", a_zero)]
+        if np.abs(k_lsq).max() <= 2.0 * kmax:
+            candidats.append(("lsq", a_lsq))
+        evals = []
+        for nom, a in candidats:
+            kk = courbure_arc(chemin(a))
+            evals.append((nom, a, kk, abs(kk).max(), objectif(a)))
+        faisables = [e for e in evals if e[3] <= kmax * (1.0 + 1e-4)]
+        if faisables:
+            nom, a_final, k_final, _, _ = min(faisables, key=lambda e: e[4])
         else:
-            a_final, methode = res.x, "slsqp"
+            nom, a_final, k_final, _, _ = min(evals, key=lambda e: e[3])
         infos = dict(ok=bool(np.abs(k_final).max() <= kmax * (1 + 1e-4)),
-                     iter=int(getattr(res, "nit", 0)), methode=methode,
+                     iter=int(getattr(res, "nit", 0)), methode=nom,
                      max_courbure=float(np.abs(k_final).max()),
                      message=str(getattr(res, "message", "")))
     chemin_final = chemin(a_final)

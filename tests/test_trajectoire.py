@@ -48,6 +48,12 @@ def test_trajectoire_reste_sur_la_piste(resultat):
     assert r["contraintes"]["profil_vitesse"]["ok"]
 
 
+def test_optimisation_differe_de_la_ligne_centrale(resultat):
+    r, _, _ = resultat
+    d = np.hypot(*(r["xy"] - r["centre"]).T)
+    assert d.max() > 0.10, d.max()
+
+
 def test_gradient_objectif():
     rng = np.random.default_rng(0)
     n = 24

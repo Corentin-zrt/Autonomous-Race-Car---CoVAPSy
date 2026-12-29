@@ -202,9 +202,10 @@ def calculer(P, res, origine, chemin_ref, voiture=Voiture(), pas=0.10,
     """chemin_ref : (N,2) tour fermé parcouru DANS LE SENS de la course."""
     libre = P < seuil_libre
     roulable = eroder(libre, (voiture.largeur / 2 + voiture.marge) / res)
-    # recentrage sur la zone réellement roulable (et non le libre brut)
-    base = roulable if roulable.any() else libre
-    C = ligne_centrale(base, res, origine, chemin_ref, pas)
+    # Recentrage sur la zone libre complète : la zone roulable est déjà érodée
+    # par la marge et peut disparaître dans les passages étroits, ce qui
+    # décalait la ligne de référence vers les murs.
+    C = ligne_centrale(libre, res, origine, chemin_ref, pas)
     N = normales(C)
     w_g = _lisser_largeur(_distance_le_long(roulable, res, origine, C, N, +1))
     w_d = _lisser_largeur(_distance_le_long(roulable, res, origine, C, N, -1))
