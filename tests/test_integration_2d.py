@@ -29,3 +29,5 @@ def test_scenario_2d_cartographie_calcul_course(tmp_path):
     assert resume["collisions"] == 0
     assert "COURSE" in resume["phases"]
     assert resume["trajectoire_chargee"]
+    assert "temps_tours_course_s" in resume
+    assert "passages_depart_course_s" in resume

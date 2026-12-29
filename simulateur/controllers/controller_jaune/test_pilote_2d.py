@@ -262,8 +262,19 @@ def main():
     pres = np.hypot(h[:, 1] - a.x0, h[:, 2] - a.y0) < 0.4
     t_pass = h[1:, 0][pres[1:] & ~pres[:-1]]
     temps_tours = np.diff(t_pass)
+    # passages pendant la phase COURSE uniquement
+    if len(ph) == len(h):
+        en_course = ph == "COURSE"
+    else:
+        en_course = np.zeros(len(h), bool)
+        en_course[-len(ph):] = ph == "COURSE"
+    pres_course = pres & en_course
+    t_pass_course = h[1:, 0][pres_course[1:] & ~pres_course[:-1]]
+    temps_tours_course = np.diff(t_pass_course)
     print("passages au départ (s) :", np.round(t_pass, 2))
     print("temps des tours :", np.round(temps_tours, 2))
+    print("passages en course (s) :", np.round(t_pass_course, 2))
+    print("temps des tours en course :", np.round(temps_tours_course, 2))
 
     if a.json:
         loc = {}
@@ -290,6 +301,8 @@ def main():
             localisation=loc,
             passages_depart_s=[float(x) for x in t_pass],
             temps_tours_s=[float(x) for x in temps_tours],
+            passages_depart_course_s=[float(x) for x in t_pass_course],
+            temps_tours_course_s=[float(x) for x in temps_tours_course],
             boucle_fermee=bool(getattr(pilote, "correction_boucle", None) is not None),
             trajectoire_chargee=bool(pilote.traj is not None),
         )
