@@ -1,7 +1,9 @@
 # Simulateur Webots CoVAPSy (R2023b)
 
 Projet Webots de la course CoVAPSy, avec nos contrôleurs. Ouvrir
-`worlds/Piste_CoVAPSy_2023b.wbt` dans **Webots R2023b**.
+`worlds/Piste_CoVAPSy_2023b.wbt` ou `worlds/Piste_PSC_1.wbt` dans **Webots R2023b**.
+La piste `Piste_PSC_1` est générée avec `WorldCircuitGen/` (éditeur de circuits
+brique par brique, export Webots et carte Nav2).
 
 Dans Webots, *Tools > Preferences > Python command* doit pointer vers un Python
 où les dépendances sont installées : `pip install -r ../requirements.txt` (`numpy` suffit pour rouler ;
@@ -57,4 +59,4 @@ sont fiables que si la localisation l'est (les points rouges du lidar doivent to
 
 ## Protos et mondes
 * `protos/` : voiture TT-02 (`TT02_2023b.proto`), roues, lidar RPLidar A2, carrosseries STL.
-* `worlds/` : piste CoVAPSy 2023b.
+* `worlds/` : pistes `Piste_CoVAPSy_2023b` et `Piste_PSC_1`.

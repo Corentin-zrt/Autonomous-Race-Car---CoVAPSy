@@ -11,7 +11,8 @@ pour la course [CoVAPSy](https://ajuton-ens.github.io/CourseVoituresAutonomesSac
 ├── config/                Paramètres uniques de la voiture TT-02 (tt02.yaml)
 ├── lidar/                 Lidar Hokuyo UTM-30LX-EW : affichage live + point d'entrée SLAM
 ├── trajectoire/           Scripts CLI : génération de circuit, trajectoire optimale, affichage
-├── simulateur/            Projet Webots R2023b (piste, voiture TT-02, contrôleurs)
+├── WorldCircuitGen/       Éditeur de circuits brique par brique + export Webots/Nav2
+├── simulateur/            Projet Webots R2023b (pistes, voiture TT-02, contrôleurs)
 ├── tests/                 Tests automatiques (pytest)
 └── docs/                  Documents du projet (proposition INF10)
 ```
@@ -20,7 +21,8 @@ pour la course [CoVAPSy](https://ajuton-ens.github.io/CourseVoituresAutonomesSac
 |---|---|---|
 | Lidar + SLAM | `python lidar/hokuyo_live.py` | [lidar/README.md](lidar/README.md) |
 | Trajectoire optimale | `python trajectoire/trajectoire_optimale.py trajectoire/exemples/circuit.yaml` | [trajectoire/README.md](trajectoire/README.md) |
-| Simulation | `simulateur/worlds/Piste_CoVAPSy_2023b.wbt` (Webots) | [simulateur/README.md](simulateur/README.md) |
+| Simulation | `simulateur/worlds/Piste_CoVAPSy_2023b.wbt` ou `Piste_PSC_1.wbt` (Webots) | [simulateur/README.md](simulateur/README.md) |
+| Éditeur de circuits | `python WorldCircuitGen/track_builder.py` | [WorldCircuitGen/README.md](WorldCircuitGen/README.md) |
 | Analyse d'un run | `python trajectoire/analyser_run.py run.npz --png analyse.png` | — |
 | Architecture & choix | [`docs/architecture_et_choix.pdf`](docs/architecture_et_choix.pdf) | — |
 
